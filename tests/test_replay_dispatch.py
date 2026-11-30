@@ -23,7 +23,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from pyrtl_433.library import FieldDescriptor
 from pyrtl_433.normalizer import NormalizedEvent
@@ -737,22 +737,37 @@ async def test_same_session_blip_still_republishes_the_current_value(hass):
 
 
 async def test_startup_cached_newer_replay_is_heard_before_first_write(hass):
-    """The backlog usually lands before the entity exists; adopt it first.
+    """The backlog usually lands before the entity exists; adopt it on add.
 
-    Home Assistant writes state when ``async_added_to_hass`` returns. The
-    cached frame must already have confirmed the session, without a second
-    deferred write.
+    Home Assistant writes state when ``async_added_to_hass`` returns, so that
+    path must adopt the cached frame and must not schedule a second write.
+    ``None`` is falsy and would also skip the write; the call has to pass
+    ``False``, which is the suppression this path asked for.
     """
     newer = _T0 + timedelta(minutes=10)
     cached = _event(fields={_FIELD: -21.3}, is_replay=True, event_time=newer)
     sensor = _restored_periodic(hass, -19.6, _T0)
     sensor._coordinator.devices[_DEVICE_KEY] = cached
+    calls: list[object] = []
+    adopt = sensor._adopt_replay
 
-    sensor._adopt_replay(cached, schedule_write=False)
-    sensor.async_write_ha_state()
+    def spy(event, *, schedule_write=True):
+        calls.append(schedule_write)
+        return adopt(event, schedule_write=schedule_write)
 
-    assert sensor._heard_this_session is True
+    sensor._adopt_replay = spy
+    with patch(
+        "homeassistant.helpers.restore_state.RestoreEntity.async_added_to_hass",
+        new=AsyncMock(),
+    ):
+        await sensor.async_added_to_hass()
+
+    assert calls == [False]
     assert sensor._unsub_replay_write is None
+    assert sensor._heard_this_session is True
+    assert sensor._attr_native_value == -21.3
+    assert sensor._value_time == newer
+    sensor.async_write_ha_state()
     assert float(hass.states.get(sensor.entity_id).state) == -21.3
 
 
