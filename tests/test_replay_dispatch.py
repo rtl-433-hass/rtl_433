@@ -39,6 +39,7 @@ from custom_components.rtl_433.sensor import (
 )
 from homeassistant.components.sensor import SensorExtraStoredData
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.restore_state import RestoredExtraData
 from homeassistant.util import dt as dt_util
 
@@ -76,6 +77,8 @@ def _coord(*, devices: dict | None = None, last_seen: dict | None = None) -> Mag
     coordinator.hass = MagicMock()
     coordinator.is_event_driven_device = MagicMock(return_value=False)
     coordinator.effective_clear_delay_resolver = None
+    # Periodic default. Never-expire tests override with 0.
+    coordinator._effective_timeout = MagicMock(return_value=600)
     return coordinator
 
 
@@ -629,6 +632,294 @@ def test_last_seen_ignores_replay_repaint_updates_on_live():
     coord.last_seen[_DEVICE_KEY] = newer
     entity._handle_dispatch(_event(fields={}))
     assert entity._attr_native_value == newer
+
+
+# --------------------------------------------------------------------------- #
+# Stale restore must not be recorded as a new measurement                      #
+# --------------------------------------------------------------------------- #
+#
+# Home Assistant dumps restore state every 15 minutes and skips that dump on a
+# hard reboot. The restored snapshot can be older than the last recorded state.
+# PR #338 correctly refuses an older replay; it does not gate this write. The
+# receiver-availability handler still writes, and so do the framework's first
+# state write and a watchdog repaint. What must not happen is ``available``
+# reading True for a measurement whose value was only restored.
+
+
+def _restored_periodic(hass, value: float, value_time: datetime) -> Rtl433Sensor:
+    """A periodic sensor holding a restored sample, receiver already up."""
+    coord = _coord(last_seen={_DEVICE_KEY: dt_util.utcnow()})
+    sensor = Rtl433Sensor(coord, "receiver-entry", _DEVICE_KEY, _MODEL, _temp_desc())
+    sensor.entity_id = "sensor.outdoor_temperature"
+    sensor.hass = hass
+    sensor._attr_native_value = value
+    sensor._value_time = value_time
+    return sensor
+
+
+async def test_stale_restore_is_not_a_new_measurement_when_receiver_returns(hass):
+    """Availability repaint of a pre-crash restore snapshot is not a new point."""
+    sensor = _restored_periodic(hass, -19.6, _T0)
+
+    assert sensor._heard_this_session is False
+    assert sensor.available is False
+
+    sensor._handle_receiver_availability()
+    sensor._handle_dispatch(_event(fields={_FIELD: -13.0}, is_repaint=True))
+
+    state = hass.states.get(sensor.entity_id)
+    assert state is not None
+    assert state.state == "unavailable"
+    # Held for comparison with a later frame, not published as current.
+    assert sensor._attr_native_value == -19.6
+    assert sensor._value_time == _T0
+
+
+async def test_no_new_transmission_stays_unavailable(hass):
+    """Silence after restart is unavailable, not the restored number on a timer."""
+    sensor = _restored_periodic(hass, -19.6, _T0)
+
+    sensor.async_write_ha_state()
+
+    assert sensor.available is False
+    assert hass.states.get(sensor.entity_id).state == "unavailable"
+
+
+async def test_newer_replay_after_stale_restore_is_recorded(hass):
+    """A gap frame newer than the restored timestamp is a real measurement."""
+    sensor = _restored_periodic(hass, -19.6, _T0)
+    newer = _T0 + timedelta(minutes=10)
+
+    sensor._handle_dispatch(
+        _event(fields={_FIELD: -21.3}, is_replay=True, event_time=newer)
+    )
+    assert sensor._heard_this_session is True
+    assert sensor.available is True
+    # Deferred until the backlog settles; the restore must not already be current.
+    assert hass.states.get(sensor.entity_id) is None
+
+    await _settle(hass)
+
+    assert sensor._attr_native_value == -21.3
+    assert sensor._value_time == newer
+    state = hass.states.get(sensor.entity_id)
+    assert state is not None
+    assert state.state != "unavailable"
+    assert float(state.state) == -21.3
+
+
+async def test_first_live_frame_after_stale_restore_is_recorded(hass):
+    """The next real transmission, not the restore snapshot, is the first row."""
+    sensor = _restored_periodic(hass, -19.6, _T0)
+    live_at = _T0 + timedelta(minutes=14)
+
+    sensor._handle_dispatch(_event(fields={_FIELD: -21.8}, event_time=live_at))
+
+    assert sensor._heard_this_session is True
+    assert sensor.available is True
+    assert sensor._attr_native_value == -21.8
+    state = hass.states.get(sensor.entity_id)
+    assert state is not None
+    assert float(state.state) == -21.8
+
+
+async def test_same_session_blip_still_republishes_the_current_value(hass):
+    """Suppressing the recovery write would hide a value heard in this process."""
+    sensor = _restored_periodic(hass, -21.3, _T0)
+    sensor._heard_this_session = True
+
+    assert sensor.available is True
+    sensor._handle_receiver_availability()
+
+    state = hass.states.get(sensor.entity_id)
+    assert state is not None
+    assert float(state.state) == -21.3
+
+
+async def test_startup_cached_newer_replay_is_heard_before_first_write(hass):
+    """The backlog usually lands before the entity exists; adopt it first.
+
+    Home Assistant writes state when ``async_added_to_hass`` returns. The
+    cached frame must already have confirmed the session, without a second
+    deferred write.
+    """
+    newer = _T0 + timedelta(minutes=10)
+    cached = _event(fields={_FIELD: -21.3}, is_replay=True, event_time=newer)
+    sensor = _restored_periodic(hass, -19.6, _T0)
+    sensor._coordinator.devices[_DEVICE_KEY] = cached
+
+    sensor._adopt_replay(cached, schedule_write=False)
+    sensor.async_write_ha_state()
+
+    assert sensor._heard_this_session is True
+    assert sensor._unsub_replay_write is None
+    assert float(hass.states.get(sensor.entity_id).state) == -21.3
+
+
+def test_replay_cache_is_not_treated_as_a_live_transmission():
+    """``__init__`` must not hear a device from a replayed cache frame."""
+    replay = _event(fields={_FIELD: -13.0}, is_replay=True)
+    sensor = _sensor(coordinator=_coord(devices={_DEVICE_KEY: replay}))
+    binary = _binary(
+        coordinator=_coord(
+            devices={
+                _PIR_KEY: _event(
+                    fields={"motion": "1"},
+                    is_replay=True,
+                    device_key=_PIR_KEY,
+                    model=_PIR_MODEL,
+                )
+            }
+        )
+    )
+
+    assert sensor._attr_native_value is None
+    assert sensor._heard_this_session is False
+    assert binary._attr_is_on is None
+    assert binary._heard_this_session is False
+
+
+def test_manual_timeout_zero_keeps_restored_sensor_available():
+    """A periodic field with an explicit timeout of 0 is never-expire."""
+    coord = _coord(last_seen={_DEVICE_KEY: dt_util.utcnow()})
+    coord._effective_timeout = MagicMock(return_value=0)
+    sensor = _sensor(coordinator=coord)
+    sensor._attr_native_value = -19.6
+    sensor._value_time = _T0
+
+    assert sensor._heard_this_session is False
+    assert sensor.available is True
+
+
+async def test_finite_timeout_contact_keeps_restored_state(hass):
+    """A contact is not a measurement: restored open/closed stays visible.
+
+    The session gate is only for measurement sensors. Holding a door
+    unavailable until its next transmission would hide the state for days,
+    and an event entity held the same way would drop the first real press.
+    """
+    coord = _coord(last_seen={_DOOR_KEY: dt_util.utcnow()})
+    door = _binary(
+        hass,
+        coord,
+        descriptor=_door_desc(),
+        device_key=_DOOR_KEY,
+        model=_DOOR_MODEL,
+    )
+    door.entity_id = "binary_sensor.door_contact"
+    door.async_write_ha_state = Entity.async_write_ha_state.__get__(door, type(door))
+    door._attr_is_on = True
+    door._value_time = _T0
+
+    assert door._heard_this_session is False
+    assert door.available is True
+    door._handle_receiver_availability()
+
+    assert hass.states.get(door.entity_id).state == "on"
+    assert door._attr_is_on is True
+
+
+async def test_recalibration_publishes_and_older_replay_stays_blocked(hass):
+    """Same timestamp, new scale: publish. An older frame still must not."""
+    coord = _coord(last_seen={_DEVICE_KEY: dt_util.utcnow()})
+    sensor = Rtl433Sensor(
+        coord,
+        "receiver-entry",
+        _DEVICE_KEY,
+        _MODEL,
+        _temp_desc(value_transform={"scale": 0.01}),
+    )
+    sensor.entity_id = "sensor.meter_reading"
+    sensor.hass = hass
+    sensor._attr_native_value = 123456
+    sensor._value_time = _T0
+
+    sensor._handle_dispatch(
+        _event(
+            fields={_FIELD: 50},
+            is_replay=True,
+            event_time=_T0 - timedelta(minutes=1),
+        )
+    )
+    sensor._handle_receiver_availability()
+    assert sensor._heard_this_session is False
+    assert sensor._attr_native_value == 123456
+    assert hass.states.get(sensor.entity_id).state == "unavailable"
+
+    sensor._handle_dispatch(_event(fields={_FIELD: 123456}, is_replay=True))
+    await _settle(hass)
+
+    assert sensor._heard_this_session is True
+    assert sensor.available is True
+    assert sensor._attr_native_value == 1234.56
+    assert float(hass.states.get(sensor.entity_id).state) == 1234.56
+
+
+async def test_abrupt_reboot_records_only_unavailable_until_live(hass):
+    """Every write before a valid frame is unavailable. No numeric ghost."""
+    sensor = _restored_periodic(hass, -19.6, _T0)
+    recorded: list[str] = []
+    write = sensor.async_write_ha_state
+
+    def track() -> None:
+        write()
+        recorded.append(hass.states.get(sensor.entity_id).state)
+
+    sensor.async_write_ha_state = track
+    sensor.async_write_ha_state()
+    sensor._handle_receiver_availability()
+    sensor._handle_dispatch(_event(fields={_FIELD: -13.0}, is_repaint=True))
+
+    assert recorded
+    assert set(recorded) == {"unavailable"}
+
+    sensor._handle_dispatch(
+        _event(fields={_FIELD: -21.8}, event_time=_T0 + timedelta(minutes=14))
+    )
+
+    assert recorded[-1] != "unavailable"
+    assert float(recorded[-1]) == -21.8
+    assert recorded[0] == "unavailable"
+
+
+def test_equal_time_restore_tail_does_not_confirm_the_session(hass):
+    """Re-adopting the restored frame itself is not a new measurement."""
+    sensor = _restored_periodic(hass, -19.6, _T0)
+
+    sensor._handle_dispatch(
+        _event(fields={_FIELD: -19.6}, is_replay=True, event_time=_T0)
+    )
+    sensor._handle_receiver_availability()
+
+    assert sensor._heard_this_session is False
+    assert hass.states.get(sensor.entity_id).state == "unavailable"
+
+
+def test_never_expire_device_keeps_restored_availability():
+    """A contact's restored state remains the state; it does not expire on silence."""
+    coord = _coord(last_seen={_DOOR_KEY: dt_util.utcnow()})
+    coord._effective_timeout = MagicMock(return_value=0)
+    door = _binary(
+        coordinator=coord,
+        descriptor=_door_desc(),
+        device_key=_DOOR_KEY,
+        model=_DOOR_MODEL,
+    )
+    door._attr_is_on = False
+    door._value_time = _T0
+
+    assert door._heard_this_session is False
+    assert door.available is True
+
+
+def test_init_live_seed_counts_as_heard_this_session():
+    """A live frame cached before the entity existed is not a restore."""
+    coord = _coord(devices={_DEVICE_KEY: _event(fields={_FIELD: -11.0})})
+    seeded = _sensor(coordinator=coord)
+    coord.last_seen[_DEVICE_KEY] = dt_util.utcnow()
+
+    assert seeded._heard_this_session is True
+    assert seeded.available is True
 
 
 def test_last_seen_repaint_wins_over_replay_flag():

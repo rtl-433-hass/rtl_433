@@ -867,11 +867,10 @@ async def test_sensor_unique_id_format(hass, receiver_entry_builder):
 async def test_sensor_seeds_value_from_coordinator_on_init(
     hass, receiver_entry_builder
 ):
-    """When the coordinator already has a last event, the sensor is seeded immediately.
+    """A reload keeps the last reading, but does not publish it again.
 
-    Feed a live event, then reload the receiver.  The rebuilt entity seeds its value
-    from the coordinator's last event BEFORE the dispatcher fires, so the state
-    is available at setup time.
+    The rebuilt measurement restores 5.0 for the backlog comparison. It stays
+    unavailable until a frame of this setup, so the reload clock is not a new point.
     """
     device_key = "EnergyMeter-2000-1234"
     receiver = await _setup_receiver(
@@ -895,8 +894,9 @@ async def test_sensor_seeds_value_from_coordinator_on_init(
     )
     assert watts_eid is not None
     state = hass.states.get(watts_eid)
-    # The coordinator still holds the event from before reload, so value is seeded.
-    assert state.state == "5.0"
+    entity = hass.data["entity_components"]["sensor"].get_entity(watts_eid)
+    assert entity.native_value == 5.0
+    assert state.state == "unavailable"
 
 
 async def test_sensor_apply_value_multiple_updates(hass, receiver_entry_builder):
@@ -956,7 +956,7 @@ async def test_sensor_async_restore_state_live_value_wins(hass, receiver_entry_b
 async def test_sensor_async_restore_state_restores_when_no_live_value(
     hass, receiver_entry_builder
 ):
-    """Without a live seeded value, the sensor restores the prior state."""
+    """Without a live frame, the sensor holds the prior value and stays unavailable."""
     device_key = "Acurite-606TX-42"
     restore_entity_id = "sensor.acurite_606tx_42_temperature"
     mock_restore_cache(hass, (State(restore_entity_id, "19.9"),))
@@ -976,7 +976,9 @@ async def test_sensor_async_restore_state_restores_when_no_live_value(
         "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:T"
     )
     assert temp_eid is not None
-    assert hass.states.get(temp_eid).state == "19.9"
+    entity = hass.data["entity_components"]["sensor"].get_entity(temp_eid)
+    assert float(entity.native_value) == 19.9
+    assert hass.states.get(temp_eid).state == "unavailable"
 
 
 async def test_sensor_async_restore_state_non_restorable_states_not_applied(
@@ -1012,8 +1014,10 @@ async def test_sensor_async_restore_state_non_restorable_states_not_applied(
     temp_eid = ent_reg.async_get_entity_id(
         "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:T"
     )
-    # Real value restored.
-    assert hass.states.get(temp_eid).state == "19.9"
+    # Real value restored, but not published until a frame of this setup.
+    entity = hass.data["entity_components"]["sensor"].get_entity(temp_eid)
+    assert float(entity.native_value) == 19.9
+    assert hass.states.get(temp_eid).state == "unavailable"
     assert await hass.config_entries.async_unload(receiver.entry_id)
     await hass.async_block_till_done()
 
@@ -2195,7 +2199,9 @@ async def test_restore_extra_data_converts_from_the_stored_native_unit(
         "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:T"
     )
     assert temp_eid is not None
-    assert float(hass.states.get(temp_eid).state) == pytest.approx(2.78, abs=0.05)
+    entity = hass.data["entity_components"]["sensor"].get_entity(temp_eid)
+    assert entity.native_value == pytest.approx(2.78, abs=0.05)
+    assert hass.states.get(temp_eid).state == "unavailable"
 
 
 async def test_restore_extra_data_reads_the_0_20_0_unitless_shape(
@@ -2239,7 +2245,9 @@ async def test_restore_extra_data_reads_the_0_20_0_unitless_shape(
         "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:T"
     )
     assert temp_eid is not None
-    assert float(hass.states.get(temp_eid).state) == pytest.approx(19.9)
+    entity = hass.data["entity_components"]["sensor"].get_entity(temp_eid)
+    assert entity.native_value == pytest.approx(19.9)
+    assert hass.states.get(temp_eid).state == "unavailable"
 
 
 def test_restorable_value_stringifies_a_non_json_scalar():
