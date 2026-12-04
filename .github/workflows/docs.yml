@@ -35,7 +35,7 @@ jobs:
       # Python version comes from .python-version (tracks the Home Assistant
       # requirement); uv reads it automatically.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
 
       - name: Build docs
         run: uv run --with-requirements docs/requirements.txt mkdocs build --strict
@@ -59,7 +59,7 @@ jobs:
       # Python version comes from .python-version (tracks the Home Assistant
       # requirement); uv reads it automatically.
       - name: Install uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
 
       - name: Configure Git author
         run: |
