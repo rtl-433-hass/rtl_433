@@ -147,6 +147,10 @@ class Rtl433Sensor(Rtl433Entity, RestoreSensor):
 
         self._seed_from_coordinator()
 
+    def _requires_session_frame(self) -> bool:
+        """A restored measurement is not a reading of this process."""
+        return True
+
     async def async_added_to_hass(self) -> None:
         """Restore state, then drop any stale frozen temperature unit."""
         await super().async_added_to_hass()

@@ -686,8 +686,9 @@ async def test_value_survives_a_restart_taken_during_an_outage(
     Home Assistant writes ``unavailable`` as the *state* whenever ``available``
     is False, so the persisted state string is useless and the restore filters
     drop it. The value rides along in the entity's extra restore data instead —
-    without which a never-expire door contact comes back ``unknown`` and stays
-    that way until it next transmits, possibly days later.
+    without which a restored measurement has nothing to compare the backlog to.
+    A periodic sensor still does not publish that number until a frame of this
+    run; a never-expire contact publishes its restored state immediately.
     """
     device_key = "Acurite-606TX-42"
     restore_entity_id = "sensor.acurite_606tx_42_temperature"
@@ -715,7 +716,9 @@ async def test_value_survives_a_restart_taken_during_an_outage(
     mark_receiver_connected(_coordinator(hass, receiver))
     await hass.async_block_till_done()
 
-    assert hass.states.get(restore_entity_id).state == "19.9"
+    entity = hass.data["entity_components"]["sensor"].get_entity(restore_entity_id)
+    assert entity.native_value == 19.9
+    assert hass.states.get(restore_entity_id).state == "unavailable"
 
 
 async def test_diagnostics_report_the_gate(hass, receiver_entry_builder):
