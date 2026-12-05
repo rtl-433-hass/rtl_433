@@ -26,7 +26,7 @@ dev = [
     "pytest-homeassistant-custom-component==0.13.375",
     "pyrtl_433==0.5.0",
     "home-assistant-frontend==20261125.3",
-    "mutmut==3.9.0",
+    "mutmut==3.10.0",
     "mutmut-ratchet>=0.4.0",
 ]
 
