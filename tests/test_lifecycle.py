@@ -14,7 +14,7 @@ Covered:
 * a brand-new device staying out of Home Assistant until it is adopted, and
   the nested device + entities appearing the moment it is;
 * a dynamic late field that creates a new entity and persists across a reload;
-* ``RestoreEntity`` restore of a previous value before any live event;
+* ``RestoreEntity`` restore of a previous measurement, held but not published;
 * remove a nested device via ``async_remove_config_entry_device`` -> entities
   gone + ``device_key`` gone from the map + coordinator runtime state evicted ->
   feed the device again -> it returns to the pending list rather than silently
@@ -858,7 +858,7 @@ async def test_late_field_creates_entity_and_persists_across_reload(
 # RestoreEntity restore.                                                       #
 # --------------------------------------------------------------------------- #
 async def test_restore_entity_restores_last_state(hass, receiver_entry_builder):
-    """A restored sensor shows its previous value before any live event arrives."""
+    """A restored measurement is held, but not published, before any live event."""
     device_key = "Acurite-606TX-42"
     restore_entity_id = "sensor.acurite_606tx_42_temperature"
 
@@ -879,8 +879,10 @@ async def test_restore_entity_restores_last_state(hass, receiver_entry_builder):
     prefix = f"{receiver.entry_id}:{device_key}"
     temp = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{prefix}:T")
     assert temp is not None
-    # No live event was fed, so the value is the restored one.
-    assert hass.states.get(temp).state == "19.9"
+    # Held for the backlog comparison. Not written at the restart clock.
+    entity = hass.data["entity_components"]["sensor"].get_entity(temp)
+    assert float(entity.native_value) == 19.9
+    assert hass.states.get(temp).state == "unavailable"
 
 
 async def test_restore_state_string_converts_from_the_displayed_unit(
@@ -918,8 +920,10 @@ async def test_restore_state_string_converts_from_the_displayed_unit(
         "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:T"
     )
     assert temp is not None
-    # Comes back showing the same reading it was showing, not 98.6 °F.
-    assert hass.states.get(temp).state == "37.0"
+    # 37 °F is held as ~2.78 °C, not reinterpreted as 37 °C. It is not published.
+    entity = hass.data["entity_components"]["sensor"].get_entity(temp)
+    assert entity.native_value == pytest.approx(2.78, abs=0.05)
+    assert hass.states.get(temp).state == "unavailable"
 
 
 async def test_reload_keeps_the_displayed_temperature(hass, receiver_entry_builder):
@@ -955,7 +959,14 @@ async def test_reload_keeps_the_displayed_temperature(hass, receiver_entry_build
 
     assert await hass.config_entries.async_reload(receiver.entry_id)
     await hass.async_block_till_done()
-    assert hass.states.get(temp).state == before
+    # Reload must not reinterpret the displayed °F as native °C, and must not
+    # publish the restored measurement until the next valid frame.
+    entity = hass.data["entity_components"]["sensor"].get_entity(temp)
+    # Display round-trip may store 2.8 °C; that still shows as 37.04 °F.
+    # The #135 failure mode is native_value staying near 37.
+    assert entity.native_value == pytest.approx(2.78, abs=0.05)
+    assert hass.states.get(temp).state == "unavailable"
+    assert before == "37.04"
 
 
 # --------------------------------------------------------------------------- #
@@ -2001,8 +2012,8 @@ async def test_sensor_seeds_newest_replay_once_and_event_does_not_fire(
     # value shows until the timeout). A replay must not *advance* it, so capture
     # the baseline and assert the replayed frame leaves it untouched.
     baseline_seen = coordinator.last_seen[device_key]
-    # No restore cache and no prior live reading: temperature stays unknown.
-    assert hass.states.get(temp_eid).state == "unknown"
+    # No restore cache and no prior live reading: a measurement stays unavailable.
+    assert hass.states.get(temp_eid).state == "unavailable"
 
     # Stale then live, under a fixed wall clock so classification is deterministic.
     with (
@@ -2025,7 +2036,7 @@ async def test_sensor_seeds_newest_replay_once_and_event_does_not_fire(
 
         # Nothing is written while the burst may still be arriving ...
         assert coordinator.devices[device_key].fields["temperature_C"] == 21.4
-        assert hass.states.get(temp_eid).state == "unknown"
+        assert hass.states.get(temp_eid).state == "unavailable"
         # ... then the newest value is written once.
         async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=2))
         await hass.async_block_till_done()
@@ -2062,7 +2073,8 @@ async def test_sensor_seeds_newest_replay_once_and_event_does_not_fire(
     ("replay_temp", "replay_time", "expected"),
     [
         # Older than the restored reading: already-recorded history, ignored.
-        (19.0, "2026-05-25T09:50:00Z", "20.5"),
+        # The restored number is held, not published.
+        (19.0, "2026-05-25T09:50:00Z", "unavailable"),
         # Newer: sent while Home Assistant was down, so it is the current value.
         (23.5, "2026-05-25T10:20:00Z", "23.5"),
     ],
@@ -2129,6 +2141,9 @@ async def test_restart_replay_compared_with_restored_value_time(
             await hass.async_block_till_done()
 
         assert hass.states.get(temp_eid).state == expected
+        if expected == "unavailable":
+            entity = hass.data["entity_components"]["sensor"].get_entity(temp_eid)
+            assert entity.native_value == 20.5
 
 
 # --------------------------------------------------------------------------- #
