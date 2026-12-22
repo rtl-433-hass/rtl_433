@@ -15,6 +15,8 @@ lifecycle in ``__init__.py``:
   :func:`_migrate_link_field_unique_ids` — the v3 step: give the entry the receiver
   subentry it now needs to load at all, and re-key the two unique_id families whose
   template gained a receiver segment.
+* :func:`_copy_sdr_store` -- the same step's copy of the managed radio settings onto
+  the key the receiver's coordinator reads.
 * :func:`_cleanup_phantom_unknown_device` /
   :func:`_migrate_motion_event_to_binary_sensor` — idempotent cleanups driven from
   ``async_setup_entry`` on every startup (a pre-fix phantom ``unknown`` device and
@@ -36,6 +38,7 @@ import yaml
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from . import repairs
@@ -60,9 +63,12 @@ from .const import (
     ENTRY_TYPE_DEVICE,
     LEGACY_DEFAULT_AVAILABILITY_TIMEOUT,
     LOGGER,
+    SDR_STORE_VERSION,
     SUBENTRY_TYPE_RECEIVER,
     receiver_identity,
+    sdr_store_key,
 )
+from .coordinator._sdr import _SdrStore
 from .library import _async_load_library, _merge_entry_library
 from .receiver_settings import receiver_subentries
 
@@ -584,6 +590,63 @@ def _migrate_entry_to_location(hass: HomeAssistant, entry: ConfigEntry) -> str:
     return subentry.subentry_id
 
 
+async def _copy_sdr_store(
+    hass: HomeAssistant, entry: ConfigEntry, receiver_id: str
+) -> None:
+    """Copy the managed SDR settings from the v2 Store key to the receiver's.
+
+    v2 kept the desired radio settings, and the flag saying the setup-time
+    frequency was already applied, in a Store keyed by the config entry id. The
+    coordinator now reads one keyed by the receiver's subentry id. Without the
+    copy the first connect finds no settings, adopts whatever the server happens
+    to be using, and sends the setup-time frequency again, retuning a radio the
+    user has since moved.
+
+    A receiver that already has settings keeps them: they are from an earlier
+    attempt at this migration and may since have been changed.
+
+    The old file is opened read-only and left as it was, including a version-1
+    file whose frequency is in Hz (:class:`_SdrStore` converts the loaded copy).
+    An earlier release only runs again after its config entries are restored from
+    a backup, and then it still finds the settings it wrote. Keeping the file
+    also lets the copy run again if power is lost before the entry is saved.
+
+    Raises ``ConfigEntryNotReady`` when either file cannot be read or the copy
+    cannot be written, so the entry stays at version 2 and Home Assistant tries
+    again. Carrying on would finish the upgrade without the settings, and nothing
+    would look for them again. v2 could not set the entry up without reading
+    this file either, so an unreadable one is not a new way to fail. A missing
+    file is normal (management switched off, or never connected). Home Assistant
+    itself sets a corrupt file aside, reports it and returns nothing, so that is
+    treated as missing.
+    """
+    old_store = _SdrStore(
+        hass, SDR_STORE_VERSION, sdr_store_key(entry.entry_id), read_only=True
+    )
+    # ``atomic_writes`` syncs the file to disk before the version bump that would
+    # stop this from ever running again.
+    new_store = _SdrStore(
+        hass, SDR_STORE_VERSION, sdr_store_key(receiver_id), atomic_writes=True
+    )
+    try:
+        if await new_store.async_load() is not None:
+            return
+        settings = await old_store.async_load()
+        if settings is None:
+            return
+        await new_store.async_save(settings)
+        # ``Store`` logs a failed write instead of raising, so read it back.
+        copied = await new_store.async_load() == settings
+    except (HomeAssistantError, OSError) as err:
+        raise ConfigEntryNotReady(
+            f"Could not copy the managed radio settings of {entry.title}: {err}"
+        ) from err
+    if not copied:
+        raise ConfigEntryNotReady(
+            f"Could not write the managed radio settings of {entry.title}"
+        )
+
+
 async def _migrate_receiver_entry(
     hass: HomeAssistant, receiver_entry: ConfigEntry
 ) -> None:
@@ -680,7 +743,8 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     two histories onto one unique_id. Two entity families are re-keyed because
     their template gained a receiver segment: the receiver-owned controls and
     diagnostics (:func:`_migrate_receiver_control_unique_ids`) and the per-receiver
-    link fields (:func:`_migrate_link_field_unique_ids`). Everything else --
+    link fields (:func:`_migrate_link_field_unique_ids`). The managed radio settings
+    are copied to the receiver's own Store (:func:`_copy_sdr_store`). Everything else --
     every unioned device field's unique_id, every device-registry identifier, and
     the ``via_device`` link -- is byte-identical to v2 and is deliberately left
     alone. The ladder is forward-only: a v3 entry walks none of the v2 steps, and
@@ -846,6 +910,9 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # their own location, so no two histories are ever forced onto one
         # unique_id by the upgrade itself.
         receiver_id = _migrate_entry_to_location(hass, entry)
+        # Before the registry is touched: this is the one part of the step that
+        # can fail, and it is retried from the top.
+        await _copy_sdr_store(hass, entry, receiver_id)
         entity_registry = er.async_get(hass)
         # Controls first: that is what leaves the receiver-owned rows at four
         # segments, so the link sweep can recognise a device field by segment

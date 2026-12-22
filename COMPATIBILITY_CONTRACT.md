@@ -131,6 +131,12 @@ rtl_433 server and becomes a **location** holding one server.
 - `_migrate_entry_to_location` (`migration.py:538`) creates the single receiver
   **subentry** that carries the connection target and the server identity, keeping
   the entry's own `entry_id`. Without it a v2 entry cannot be set up at all.
+- `_copy_sdr_store` (`migration.py:592`) copies the managed radio settings from the
+  Store `rtl_433.sdr_{entry_id}` to `rtl_433.sdr_{receiver_subentry_id}`, unless
+  the receiver already has some. It runs before the registry sweeps because it is
+  the only part of the step that can fail: it then raises `ConfigEntryNotReady`,
+  leaving the entry at version 2 to be retried. The v2 file is never modified or
+  deleted.
 - `_migrate_receiver_control_unique_ids` (`migration.py:437`) re-keys every
   `f"{entry_id}:hub:{object_suffix}"` row onto
   `f"{entry_id}:receiver:{subentry_id}:{object_suffix}"`, in place via

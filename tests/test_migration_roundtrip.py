@@ -43,7 +43,8 @@ Contract templates encoded here (see COMPATIBILITY_CONTRACT.md §2, §3):
 from __future__ import annotations
 
 from copy import deepcopy
-from unittest.mock import patch
+import re
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -73,7 +74,9 @@ from custom_components.rtl_433.const import (
     ENTRY_TYPE_DEVICE,
     ENTRY_TYPE_RECEIVER,
     receiver_identity,
+    sdr_store_key,
 )
+from custom_components.rtl_433.coordinator._sdr import _SdrStore
 from custom_components.rtl_433.migration import (
     _LAST_SEEN_OBJECT_SUFFIX,
     LEGACY_CONF_OBSERVED_FIELDS,
@@ -81,13 +84,19 @@ from custom_components.rtl_433.migration import (
     async_migrate_entry,
 )
 from custom_components.rtl_433.receiver_settings import receiver_subentries
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
     issue_registry as ir,
 )
+from homeassistant.util.file import WriteError
 
-from .conftest import build_receiver_entry, receiver_id as first_receiver_id
+from .conftest import (
+    build_coordinator,
+    build_receiver_entry,
+    receiver_id as first_receiver_id,
+)
 
 # The current declared schema (COMPATIBILITY_CONTRACT.md §1).
 CONTRACT_VERSION = 3
@@ -929,3 +938,136 @@ async def test_rehome_moves_the_same_rows_rather_than_recreating_them(hass):
     assert moved.entity_id == seeded.entity_id
     assert moved.config_entry_id == receiver.entry_id
     assert dev_reg.async_get(nested.id).config_entry_id == receiver.entry_id
+
+
+# ===========================================================================
+# v2 -> v3: the managed SDR settings follow the receiver
+# ===========================================================================
+
+# What v2 persisted for a radio set up at 433.92 MHz and later moved to 345 MHz.
+_SDR_SETTINGS = {
+    "values": {"center_frequency": 345.0, "ppm_error": 2},
+    "managed": ["center_frequency", "ppm_error"],
+    "initial_freq_seeded": True,
+}
+
+
+def _seed_v2_sdr_store(hass_storage, entry, *, version=2, data=None):
+    """Write the Store v2 kept under the config entry id; return what is on disk."""
+    key = sdr_store_key(entry.entry_id)
+    hass_storage[key] = {
+        "version": version,
+        "minor_version": 1,
+        "key": key,
+        "data": deepcopy(_SDR_SETTINGS if data is None else data),
+    }
+    return deepcopy(hass_storage[key])
+
+
+async def test_the_upgrade_keeps_the_frequency_the_user_moved_the_radio_to(
+    hass, hass_storage
+):
+    """The first connect after the upgrade sends 345 MHz, not the setup-time 433.92."""
+    entry = _v2_entry(hass, device_key="Acurite-Tower-1234")
+    on_disk = _seed_v2_sdr_store(hass_storage, entry)
+
+    assert await async_migrate_entry(hass, entry) is True
+
+    receiver_id = first_receiver_id(entry)
+    assert hass_storage[sdr_store_key(receiver_id)]["data"] == _SDR_SETTINGS
+    # The v2 file is left as it was, for a release that still reads it.
+    assert hass_storage[sdr_store_key(entry.entry_id)] == on_disk
+
+    coordinator = build_coordinator(hass, entry, initial_center_frequency=433.92)
+    await coordinator.async_load_desired_state()
+    coordinator._client.meta = {"center_frequency": 433920000, "frequencies": [1]}
+    coordinator._client.refresh_meta = AsyncMock()
+    coordinator._client._send_cmd = AsyncMock(return_value=True)
+    await coordinator._on_connect()
+
+    sent = {
+        call.args[0]: call.kwargs["val"]
+        for call in coordinator._client._send_cmd.await_args_list
+    }
+    assert sent == {"center_frequency": 345000000, "ppm_error": 2}
+
+
+async def test_a_version_1_sdr_store_is_converted_to_mhz_on_the_way(hass, hass_storage):
+    """A v1 file holds Hz. The copy is in MHz and the original is not rewritten."""
+    entry = _v2_entry(hass, device_key="Acurite-Tower-1234")
+    on_disk = _seed_v2_sdr_store(
+        hass_storage,
+        entry,
+        version=1,
+        data={"values": {"center_frequency": 345000000}, "managed": []},
+    )
+
+    assert await async_migrate_entry(hass, entry) is True
+
+    copied = hass_storage[sdr_store_key(first_receiver_id(entry))]
+    assert copied["version"] == 2
+    assert copied["data"]["values"] == {"center_frequency": 345.0}
+    assert hass_storage[sdr_store_key(entry.entry_id)] == on_disk
+
+
+async def test_an_install_with_no_sdr_store_upgrades_without_one(hass, hass_storage):
+    """Management off, or never connected: nothing to copy and nothing invented."""
+    entry = _v2_entry(hass, device_key="Acurite-Tower-1234")
+
+    assert await async_migrate_entry(hass, entry) is True
+
+    assert entry.version == CONTRACT_VERSION
+    assert not [key for key in hass_storage if key.startswith(sdr_store_key(""))]
+
+
+async def test_a_retried_migration_keeps_settings_changed_since_the_first_try(
+    hass, hass_storage
+):
+    """The receiver's own settings win over the v2 file when both exist."""
+    entry = _v2_entry(hass, device_key="Acurite-Tower-1234")
+    _seed_v2_sdr_store(hass_storage, entry)
+    assert await async_migrate_entry(hass, entry) is True
+    key = sdr_store_key(first_receiver_id(entry))
+    hass_storage[key]["data"]["values"]["center_frequency"] = 915.0
+
+    # The version bump never reached the disk, so the step runs again.
+    hass.config_entries.async_update_entry(entry, version=2, minor_version=8)
+    assert await async_migrate_entry(hass, entry) is True
+
+    assert hass_storage[key]["data"]["values"]["center_frequency"] == 915.0
+
+
+@pytest.mark.parametrize(
+    ("target", "error"),
+    [
+        ("async_load", HomeAssistantError("unreadable")),
+        ("async_load", OSError("I/O error")),
+        # ``Store`` swallows this one, so only reading the copy back reveals it.
+        ("_async_write_data", WriteError("disk full")),
+    ],
+)
+async def test_a_failed_settings_copy_leaves_the_entry_to_be_retried(
+    hass, hass_storage, target, error
+):
+    """The entry stays at v2 with its registry untouched, and a retry completes it."""
+    device_key = "Acurite-Tower-1234"
+    entry = _v2_entry(hass, device_key=device_key)
+    seeded = _seed_v2_registry(hass, entry, device_key)
+    _seed_v2_sdr_store(hass_storage, entry)
+
+    with (
+        patch.object(_SdrStore, target, side_effect=error),
+        pytest.raises(ConfigEntryNotReady, match=re.escape(entry.title)),
+    ):
+        await async_migrate_entry(hass, entry)
+
+    assert entry.version == V2_VERSION
+    assert {uid for _domain, uid in _entity_identity_set(er.async_get(hass))} == set(
+        seeded
+    )
+
+    assert await async_migrate_entry(hass, entry) is True
+    assert entry.version == CONTRACT_VERSION
+    assert len(receiver_subentries(entry)) == 1
+    copied = hass_storage[sdr_store_key(first_receiver_id(entry))]["data"]
+    assert copied == _SDR_SETTINGS

@@ -315,7 +315,11 @@ on top:
   unioned field unique_ids byte-identical across the break), minting one receiver
   subentry for the server it already was, re-keying the `:hub:` receiver-owned
   rows onto `:receiver:{subentry_id}:`, and inserting the receiver segment into
-  the three link fields. It is deliberately **non-merging**: two of a user's
+  the three link fields. The managed SDR settings are **copied** to the
+  receiver's Store key before the version bump (`_copy_sdr_store`); a copy that
+  fails raises `ConfigEntryNotReady` so the step is retried rather than finished
+  without them, and the v2 file is left in place. It is deliberately
+  **non-merging**: two of a user's
   existing entries are never folded into one location, because the integration
   cannot know which are co-located and folding them would force two histories onto
   one `unique_id`. **Union is opt-in**, and the upgrade itself can never lose
@@ -1195,9 +1199,9 @@ keep this contributor-facing.
     and a reconnect replay can never interleave requests to the same server.
     `arg` is sent **verbatim including the empty string** (the gain "auto"
     sentinel), so the gain command always passes `arg` and never omits it.
-- **`Store` persistence (keyed by entry id, NOT `entry.options`).** Desired
-  state persists in a `homeassistant.helpers.storage.Store` keyed by
-  `sdr_store_key(entry_id)` (`const.py`, `SDR_STORE_VERSION`), as
+- **`Store` persistence (keyed by receiver subentry id, NOT `entry.options`).**
+  Desired state persists in a `homeassistant.helpers.storage.Store` keyed by
+  `sdr_store_key(receiver_id)` (`const.py`, `SDR_STORE_VERSION`), as
   `{"values": {...}, "managed": [...]}`. Do not store it in
   `entry.options`: an options write updates the config entry and can trigger a reload, and a
   desired-state value change must not. The public entity API is
