@@ -28,7 +28,11 @@ extra:
 
 markdown_extensions:
   - admonition
-  - pymdownx.superfences
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
   - pymdownx.highlight
   - tables
   - toc:
@@ -40,6 +44,7 @@ nav:
   - Configuration: configuration.md
   - Adding Devices to Home Assistant: device-discovery.md
   - Managing Devices That Change IDs: changing-device-ids.md
+  - How Messages Become Entity Updates: message-flow.md
   - Availability: availability.md
   - Event-based Devices: event-based-devices.md
   - Diagnostics & Debugging: diagnostics.md
