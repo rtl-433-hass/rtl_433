@@ -2,46 +2,50 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/availability/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/calibration/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/changing-device-ids/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/configuration/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/device-discovery/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/device-library/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/diagnostics/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/event-based-devices/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/installation/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
+    </url>
+    <url>
+         <loc>https://rtl-433-hass.github.io/rtl_433/0.23/message-flow/</loc>
+         <lastmod>2026-12-22</lastmod>
     </url>
     <url>
          <loc>https://rtl-433-hass.github.io/rtl_433/0.23/receiver-entities/</loc>
-         <lastmod>2026-11-17</lastmod>
+         <lastmod>2026-12-22</lastmod>
     </url>
 </urlset>
