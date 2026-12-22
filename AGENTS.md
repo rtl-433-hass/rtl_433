@@ -50,28 +50,18 @@ integration adds to Home Assistant's own WebSocket API see
   so the device library is checked against rtl_433's real wire output rather
   than a hand-transcribed guess. See that directory's `README.md`.
 
-## Upstreaming to Home Assistant core (shared domain — frozen contract)
+## Identity contract (frozen formats)
 
-This integration is being upstreamed into Home Assistant **core** as a minimal,
-iteratively-expanded integration (plan 26). Core and this HACS build share the
-**single `rtl_433` domain**: Home Assistant loads `custom_components/rtl_433/` in
-preference to a same-named core integration (logging a "custom integration"
-warning), so the HACS build stays the feature-ahead parallel channel while core
-catches up. The minimal core build lives on the `rtl_433-integration` branch of a
-`home-assistant/core` fork; **do not invent a second domain.**
-
-Because both builds share the domain, three identity formats are a **frozen
-compatibility contract** — they MUST stay byte-identical across both builds and
-must not change without a coordinated, non-downgrading migration shipped in both:
+Three identity formats are **frozen**, because existing installs have registry
+records stored under them. They must not change without a non-downgrading
+migration:
 
 - entity `unique_id` formats,
 - device `identifiers` tuples,
 - the config-entry `VERSION`/`MINOR_VERSION` ladder and its migrations.
 
 The authoritative spec is [`COMPATIBILITY_CONTRACT.md`](COMPATIBILITY_CONTRACT.md);
-`tests/test_migration_roundtrip.py` guards it. Per-module upstreaming progress and
-the ordered follow-up PR sequence are tracked in
-[`CORE_UPSTREAM.md`](CORE_UPSTREAM.md).
+`tests/test_migration_roundtrip.py` guards it.
 
 ## Runtime dependency (pyrtl_433)
 
