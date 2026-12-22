@@ -2103,7 +2103,7 @@ async def test_sensor_seeds_newest_replay_once_and_event_does_not_fire(
         caplog.at_level(logging.DEBUG, logger="custom_components.rtl_433"),
     ):
         # Frame times far behind now -> replays: a burst of three readings.
-        for minute, temp in ((0, 21.0), (1, 21.2), (2, 21.4)):
+        for minute, temp in ((22, 21.0), (23, 21.2), (24, 21.4)):
             _feed(
                 coordinator,
                 {
@@ -2111,7 +2111,7 @@ async def test_sensor_seeds_newest_replay_once_and_event_does_not_fire(
                     "id": 42,
                     "temperature_C": temp,
                     "button": "A",
-                    "time": f"2026-05-25T10:0{minute}:00Z",
+                    "time": f"2026-05-25T10:{minute}:00Z",
                 },
             )
         await hass.async_block_till_done()
@@ -3271,3 +3271,68 @@ async def test_event_entity_is_created_when_the_backlog_holds_a_press(
     )
 
     assert hass.states.get("event.acurite_606tx_42_button").state == "unknown"
+
+
+@pytest.mark.parametrize("before_platforms", [True, False])
+@pytest.mark.parametrize(
+    ("stored_age", "messages", "shown"),
+    [
+        # Minutes since the restored value was sent (``None``: saved without a
+        # time), then ``(minutes ago, value)`` for each replayed message.
+        pytest.param(5, [], "unavailable", id="nothing"),
+        pytest.param(5, [(6, 19.0)], "unavailable", id="older"),
+        pytest.param(5, [(5, 20.5)], "20.5", id="same-time"),
+        pytest.param(5, [(4, 20.5)], "20.5", id="newer-same-value"),
+        pytest.param(5, [(4, 21.0)], "21.0", id="newer"),
+        pytest.param(5, [(5, 20.5), (4, 21.0)], "21.0", id="crash-snapshot"),
+        pytest.param(None, [(5, 20.5)], "20.5", id="no-time-same-value"),
+        pytest.param(None, [(5, 21.0)], "21.0", id="no-time"),
+        pytest.param(30, [(30, 20.5)], "unavailable", id="past-timeout-same-time"),
+        pytest.param(30, [(20, 21.0)], "unavailable", id="past-timeout-newer"),
+        pytest.param(5, [(0, 20.5)], "20.5", id="live"),
+    ],
+)
+async def test_restored_sensor_after_a_restart(
+    hass,
+    receiver_entry_builder,
+    monkeypatch,
+    before_platforms,
+    stored_age,
+    messages,
+    shown,
+):
+    """A restored measurement shows only once a recent message confirms it."""
+    now = dt_util.utcnow().replace(microsecond=0)
+    stored = {"native_value": 20.5, "native_unit_of_measurement": "°C"}
+    if stored_age is not None:
+        stored["event_time"] = (now - timedelta(minutes=stored_age)).isoformat()
+    mock_restore_cache_with_extra_data(hass, [(State(_RESTORE_EID, "20.5"), stored)])
+    frames = [
+        {
+            "model": "Acurite-606TX",
+            "id": 42,
+            "temperature_C": value,
+            "time": (now - timedelta(minutes=age)).isoformat(),
+        }
+        for age, value in messages
+    ]
+    if before_platforms:
+        _backlog_before_platforms(monkeypatch, frames)
+    receiver = await _setup_receiver(
+        hass,
+        receiver_entry_builder,
+        devices={
+            _RESTORE_KEY: {
+                CONF_MODEL: "Acurite-606TX",
+                DEVICE_FIELDS: ["temperature_C"],
+            }
+        },
+    )
+    if not before_platforms:
+        assert hass.states.get(_RESTORE_EID).state == "unavailable"
+        for frame in frames:
+            _feed(_coordinator(hass, receiver), frame)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
+    await hass.async_block_till_done()
+
+    assert hass.states.get(_RESTORE_EID).state == shown

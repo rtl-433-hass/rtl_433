@@ -210,14 +210,13 @@ class Rtl433Entity(RestoreEntity):
         # means unknown: no value yet, restore data that predates it, or a
         # server that sends no timestamps.
         self._value_time: datetime | None = None
-        # True only after a frame received in this process set the value: a live
-        # transmission, or a replay strictly newer than what restore held. A
-        # value that exists only because it was restored is not a measurement of
-        # this session. A measurement that requires a session frame stays
-        # unavailable until this flips, so a stale restore snapshot is not
-        # written into the Recorder at the reconnect clock (Home Assistant
+        # True once a frame received in this process confirmed the value: a live
+        # transmission, or a replay at least as new as what restore held and
+        # still within the silence timeout. A value that exists only because it
+        # was restored may be older than the last one recorded (Home Assistant
         # dumps restore state every 15 minutes and skips that dump on a hard
-        # reboot).
+        # reboot), so a measurement stays unavailable until this flips rather
+        # than being written into the Recorder at the reconnect clock.
         self._heard_this_session = False
         self._unsub_replay_write: CALLBACK_TYPE | None = None
 
@@ -375,27 +374,36 @@ class Rtl433Entity(RestoreEntity):
     ) -> None:
         """Adopt a replay that is at least as new as the held value.
 
-        A strictly newer frame, or one that changes the value, was received in
-        this process and may be recorded. An equal-time frame that does not
-        change the value is the backlog tail of the sample already held — often
-        the restored one — and must not become a new Recorder row.
+        The server replays in order, so a frame as new as the held value that
+        nothing newer follows is the server's latest reading: it confirms a
+        restored value even when the number is the same. A reading older than
+        the silence timeout confirms nothing, because the device would be
+        unavailable by now had Home Assistant kept running. Its value is still
+        adopted, for comparison with later frames.
+
+        Written when the value changed or was just confirmed. Anything else is
+        the already-delivered tail of the backlog, and writing it would add a
+        row on every reconnect for a ``force_update`` sensor.
         """
         if not self._replay_is_newer(event):
             return
-        previous_time = self._value_time
         before = self._current_value()
+        was_heard = self._heard_this_session
         self._adopt_frame(event)
-        changed = self._current_value() != before
-        newer = previous_time is None or (
-            event.event_time is not None and event.event_time > previous_time
-        )
-        if newer or changed:
+        if self._within_silence_timeout(event.event_time):
             self._heard_this_session = True
-        # An unchanged equal-time tail must not add a row. A strictly newer
-        # frame must, even when the number held: otherwise a periodic sensor
-        # that came back unavailable never becomes available.
-        if schedule_write and (changed or (newer and previous_time is not None)):
+        confirmed = self._heard_this_session and not was_heard
+        if schedule_write and (confirmed or self._current_value() != before):
             self._schedule_replay_write()
+
+    def _within_silence_timeout(self, when: datetime | None) -> bool:
+        """Whether a reading sent at ``when`` is recent enough to be current."""
+        timeout = self._coordinator._effective_timeout(self._device_key)
+        if timeout == AVAILABILITY_TIMEOUT_NEVER:
+            return True
+        return when is not None and dt_util.utcnow() - when <= timedelta(
+            seconds=timeout
+        )
 
     def _replay_is_newer(self, event: NormalizedEvent) -> bool:
         """Whether a replayed frame should replace the entity's value.

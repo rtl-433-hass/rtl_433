@@ -25,8 +25,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from freezegun import freeze_time
 from pyrtl_433.library import FieldDescriptor
 from pyrtl_433.normalizer import NormalizedEvent
+import pytest
 from pytest_homeassistant_custom_component.common import async_fire_time_changed
 
 from custom_components.rtl_433.binary_sensor import Rtl433BinarySensor
@@ -685,6 +687,7 @@ async def test_no_new_transmission_stays_unavailable(hass):
     assert hass.states.get(sensor.entity_id).state == "unavailable"
 
 
+@freeze_time(_T0 + timedelta(minutes=12))
 async def test_newer_replay_after_stale_restore_is_recorded(hass):
     """A gap frame newer than the restored timestamp is a real measurement."""
     sensor = _restored_periodic(hass, -19.6, _T0)
@@ -736,6 +739,7 @@ async def test_same_session_blip_still_republishes_the_current_value(hass):
     assert float(state.state) == -21.3
 
 
+@freeze_time(_T0 + timedelta(minutes=12))
 async def test_startup_cached_newer_replay_is_heard_before_first_write(hass):
     """The backlog usually lands before the entity exists; adopt it on add.
 
@@ -834,6 +838,7 @@ async def test_finite_timeout_contact_keeps_restored_state(hass):
     assert door._attr_is_on is True
 
 
+@freeze_time(_T0 + timedelta(minutes=5))
 async def test_recalibration_publishes_and_older_replay_stays_blocked(hass):
     """Same timestamp, new scale: publish. An older frame still must not."""
     coord = _coord(last_seen={_DEVICE_KEY: dt_util.utcnow()})
@@ -897,17 +902,51 @@ async def test_abrupt_reboot_records_only_unavailable_until_live(hass):
     assert recorded[0] == "unavailable"
 
 
-def test_equal_time_restore_tail_does_not_confirm_the_session(hass):
-    """Re-adopting the restored frame itself is not a new measurement."""
+async def test_equal_time_replay_confirms_a_recent_restored_value(hass):
+    """The server's latest reading is the restored one, so it is current.
+
+    Written once: a second copy of the same frame is not another reading, even
+    for a ``force_update`` sensor.
+    """
+    with freeze_time(_T0 + timedelta(minutes=5)):
+        sensor = _restored_periodic(hass, -19.6, _T0)
+        replay = _event(fields={_FIELD: -19.6}, is_replay=True, event_time=_T0)
+
+        sensor._handle_dispatch(replay)
+        assert sensor._unsub_replay_write is not None
+        await _settle(hass)
+
+        assert float(hass.states.get(sensor.entity_id).state) == -19.6
+
+        sensor._handle_dispatch(replay)
+        assert sensor._unsub_replay_write is None
+
+
+@pytest.mark.parametrize(("age", "current"), [(600, True), (601, False)])
+async def test_replay_older_than_the_timeout_confirms_nothing(hass, age, current):
+    """A device silent for longer than its timeout is not brought back."""
+    with freeze_time(_T0 + timedelta(seconds=age)):
+        sensor = _restored_periodic(hass, -19.6, _T0 - timedelta(minutes=1))
+
+        sensor._handle_dispatch(
+            _event(fields={_FIELD: -21.3}, is_replay=True, event_time=_T0)
+        )
+        await _settle(hass)
+
+        assert sensor._heard_this_session is current
+        assert sensor.available is current
+        # Kept either way, so a later frame is compared with the newest one.
+        assert sensor._attr_native_value == -21.3
+        assert sensor._value_time == _T0
+
+
+def test_never_expire_device_accepts_a_replay_of_any_age(hass):
+    """With no silence timeout there is no age at which a reading goes stale."""
     sensor = _restored_periodic(hass, -19.6, _T0)
+    sensor._coordinator._effective_timeout = MagicMock(return_value=0)
 
-    sensor._handle_dispatch(
-        _event(fields={_FIELD: -19.6}, is_replay=True, event_time=_T0)
-    )
-    sensor._handle_receiver_availability()
-
-    assert sensor._heard_this_session is False
-    assert hass.states.get(sensor.entity_id).state == "unavailable"
+    assert sensor._within_silence_timeout(_T0) is True
+    assert sensor._within_silence_timeout(None) is True
 
 
 def test_never_expire_device_keeps_restored_availability():
