@@ -46,6 +46,11 @@
       ]
     },
     {
+      "matchDepNames": ["habluetooth"],
+      "enabled": false,
+      "description": "habluetooth is pinned only to match the version the installed Home Assistant declares in package_constraints.txt. It moves by hand with pytest-homeassistant-custom-component, never on its own: a newer release breaks that plugin's fixtures and with them every test"
+    },
+    {
       "matchDepNames": ["python"],
       "groupName": "Python version",
       "automerge": false,
