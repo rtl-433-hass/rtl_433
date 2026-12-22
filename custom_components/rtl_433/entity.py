@@ -290,12 +290,19 @@ class Rtl433Entity(RestoreEntity):
         # baseline it to now so the restored state shows until the timeout
         # elapses instead of reading unavailable immediately. A real event
         # overwrites this with its true timestamp.
-        if self._device_key not in self._coordinator.last_seen:
-            self._coordinator.last_seen[self._device_key] = dt_util.utcnow()
-            self._coordinator.available[self._device_key] = True
+        # After a reload the time from before it is kept, so a device that had
+        # already gone silent does not get a fresh timeout.
+        self._coordinator.last_seen.setdefault(self._device_key, dt_util.utcnow())
+        self._coordinator.available.setdefault(self._device_key, True)
 
         # Let the subclass re-apply its restored value (if any).
         await self._async_restore_state()
+        # On a reload that value is the one the entity just held, not a snapshot
+        # that may predate it, so it stays confirmed if it was before.
+        if self._descriptor.object_suffix in self._coordinator.session.heard.get(
+            self._device_key, ()
+        ):
+            self._heard_this_session = True
 
         # The server's reconnect backlog usually arrives before the platforms
         # are set up, so the coordinator's cached frame for this device may be a
@@ -364,7 +371,7 @@ class Rtl433Entity(RestoreEntity):
             return
         if self._descriptor.field_key in event.fields:
             self._adopt_frame(event)
-            self._heard_this_session = True
+            self._mark_heard()
         # A live write supersedes a replayed value still waiting to be written.
         self._cancel_replay_write()
         self.async_write_ha_state()
@@ -391,10 +398,17 @@ class Rtl433Entity(RestoreEntity):
         was_heard = self._heard_this_session
         self._adopt_frame(event)
         if self._within_silence_timeout(event.event_time):
-            self._heard_this_session = True
+            self._mark_heard()
         confirmed = self._heard_this_session and not was_heard
         if schedule_write and (confirmed or self._current_value() != before):
             self._schedule_replay_write()
+
+    def _mark_heard(self) -> None:
+        """Record, for this entity and any reload of it, that its value is confirmed."""
+        self._heard_this_session = True
+        self._coordinator.session.heard.setdefault(self._device_key, set()).add(
+            self._descriptor.object_suffix
+        )
 
     def _within_silence_timeout(self, when: datetime | None) -> bool:
         """Whether a reading sent at ``when`` is recent enough to be current."""
@@ -442,7 +456,7 @@ class Rtl433Entity(RestoreEntity):
             and self._descriptor.field_key in cached.fields
         ):
             self._adopt_frame(cached)
-            self._heard_this_session = True
+            self._mark_heard()
 
     def _schedule_replay_write(self) -> None:
         """Write state once the backlog burst has settled.

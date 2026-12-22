@@ -867,10 +867,11 @@ async def test_sensor_unique_id_format(hass, receiver_entry_builder):
 async def test_sensor_seeds_value_from_coordinator_on_init(
     hass, receiver_entry_builder
 ):
-    """A reload keeps the last reading, but does not publish it again.
+    """When the coordinator already has a last event, the sensor is seeded immediately.
 
-    The rebuilt measurement restores 5.0 for the backlog comparison. It stays
-    unavailable until a frame of this setup, so the reload clock is not a new point.
+    Feed a live event, then reload the receiver.  The rebuilt entity seeds its value
+    from the coordinator's last event BEFORE the dispatcher fires, so the state
+    is available at setup time.
     """
     device_key = "EnergyMeter-2000-1234"
     receiver = await _setup_receiver(
@@ -894,9 +895,8 @@ async def test_sensor_seeds_value_from_coordinator_on_init(
     )
     assert watts_eid is not None
     state = hass.states.get(watts_eid)
-    entity = hass.data["entity_components"]["sensor"].get_entity(watts_eid)
-    assert entity.native_value == 5.0
-    assert state.state == "unavailable"
+    # The coordinator still holds the event from before reload, so value is seeded.
+    assert state.state == "5.0"
 
 
 async def test_sensor_apply_value_multiple_updates(hass, receiver_entry_builder):

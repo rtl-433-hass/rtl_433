@@ -8,6 +8,6 @@ the config flow, and the options flow) can import from
 
 from __future__ import annotations
 
-from .base import CannotConnect, PendingDevice, Rtl433Coordinator
+from .base import CannotConnect, PendingDevice, ReceiverSession, Rtl433Coordinator
 
-__all__ = ["CannotConnect", "PendingDevice", "Rtl433Coordinator"]
+__all__ = ["CannotConnect", "PendingDevice", "ReceiverSession", "Rtl433Coordinator"]

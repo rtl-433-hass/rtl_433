@@ -96,6 +96,29 @@ from ._watchdog import _WATCHDOG_INTERVAL, _AvailabilityMixin
 # ``repairs.py`` — keep importing it from the coordinator package unchanged.
 
 
+@dataclasses.dataclass
+class ReceiverSession:
+    """What a receiver has heard since Home Assistant started, per ``device_key``.
+
+    A config-entry reload rebuilds the coordinator and every entity, but the
+    values restored a moment later are the ones the entities just held. This is
+    kept on ``hass.data`` across the reload so those values stay current for
+    exactly as long as they would have without it. It is never persisted: after
+    a restart the restored values may be older than the last ones recorded.
+    """
+
+    # When each device was last heard live, or first set up if it has not been.
+    last_seen: dict[str, datetime] = dataclasses.field(default_factory=dict)
+    # The ``object_suffix`` of each entity whose value a message has confirmed.
+    heard: dict[str, set[str]] = dataclasses.field(default_factory=dict)
+
+    def forget_all_but(self, device_keys: set[str]) -> None:
+        """Drop devices that are no longer added, such as a replaced one."""
+        for record in (self.last_seen, self.heard):
+            for device_key in record.keys() - device_keys:
+                del record[device_key]
+
+
 class _TimeWeightedMean:
     """The mean of a stepwise reading, each value counting for as long as it held.
 
@@ -220,6 +243,7 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         event_driven_keys: frozenset[str] | None = None,
         adopted_keys: set[str] | frozenset[str] | None = None,
         ignored_keys: set[str] | frozenset[str] | None = None,
+        session: ReceiverSession | None = None,
     ) -> None:
         """Initialize the coordinator with connection params and runtime state."""
         self.hass = hass
@@ -337,7 +361,11 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # devices are not capped: each one exists because the user asked for it,
         # and its entities are reading the state held here.
         self.devices: dict[str, NormalizedEvent] = {}
-        self.last_seen: dict[str, datetime] = {}
+        # ``last_seen`` and ``heard`` belong to the session, not to this
+        # coordinator, so that a reload does not forget them.
+        self.session = session if session is not None else ReceiverSession()
+        self.session.forget_all_but(self.adopted)
+        self.last_seen: dict[str, datetime] = self.session.last_seen
         self.available: dict[str, bool] = {}
         self.seen_fields: set[str] = set()
         self.device_fields: dict[str, set[str]] = {}
@@ -580,6 +608,7 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         self.pending.pop(device_key, None)
         self.devices.pop(device_key, None)
         self.last_seen.pop(device_key, None)
+        self.session.heard.pop(device_key, None)
         self.available.pop(device_key, None)
         self.device_fields.pop(device_key, None)
         self._logged_unmapped.pop(device_key, None)

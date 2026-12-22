@@ -60,6 +60,7 @@ from .const import (
     CONF_PORT,
     CONF_USER_MAPPINGS,
     DATA_ENTRY_LIBRARY,
+    DATA_SESSION,
     DEFAULT_MOTION_CLEAR_DELAY,
     DEVICE_TIMEOUT_OVERRIDE,
     DOMAIN,
@@ -69,7 +70,7 @@ from .const import (
     is_reserved_device_key,
     signal_new_device,
 )
-from .coordinator import Rtl433Coordinator
+from .coordinator import ReceiverSession, Rtl433Coordinator
 from .library import _async_load_library, _merge_entry_library
 from .migration import (
     _cleanup_phantom_unknown_device,
@@ -310,6 +311,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # reach Home Assistant; everything else is heard into the pending list.
         adopted_keys=set(entry.data.get(CONF_DEVICES, {})),
         ignored_keys=set(_receiver_ignored_devices(entry)),
+        session=hass.data[DOMAIN]
+        .setdefault(DATA_SESSION, {})
+        .setdefault(entry.entry_id, ReceiverSession()),
     )
 
     @callback
@@ -483,6 +487,11 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.get(DOMAIN, {}).get(DATA_ENTRY_LIBRARY, {}).pop(entry.entry_id, None)
     repairs.async_clear_receiver_unreachable(hass, entry)
     return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Drop what the deleted receiver heard, which an unload keeps on purpose."""
+    hass.data.get(DOMAIN, {}).get(DATA_SESSION, {}).pop(entry.entry_id, None)
 
 
 async def async_remove_config_entry_device(

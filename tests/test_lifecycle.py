@@ -60,6 +60,7 @@ from custom_components.rtl_433.const import (
     CONF_PATH,
     CONF_PORT,
     CONF_RECEIVER_ENTRY_ID,
+    DATA_SESSION,
     DEVICE_CALIBRATION,
     DEVICE_EVENT_TYPES,
     DEVICE_FIELDS,
@@ -960,14 +961,7 @@ async def test_reload_keeps_the_displayed_temperature(hass, receiver_entry_build
 
     assert await hass.config_entries.async_reload(receiver.entry_id)
     await hass.async_block_till_done()
-    # Reload must not reinterpret the displayed °F as native °C, and must not
-    # publish the restored measurement until the next valid frame.
-    entity = hass.data["entity_components"]["sensor"].get_entity(temp)
-    # Display round-trip may store 2.8 °C; that still shows as 37.04 °F.
-    # The #135 failure mode is native_value staying near 37.
-    assert entity.native_value == pytest.approx(2.78, abs=0.05)
-    assert hass.states.get(temp).state == "unavailable"
-    assert before == "37.04"
+    assert hass.states.get(temp).state == before
 
 
 # --------------------------------------------------------------------------- #
@@ -3362,3 +3356,99 @@ async def test_silent_contact_goes_unavailable_without_a_message_since_startup(
         await hass.async_block_till_done()
 
     assert hass.states.get(eid).state == "unavailable"
+
+
+async def _reload_after_live_reading(hass, receiver_entry_builder, *, minutes_later):
+    """Hear 20.5 live, then reload the receiver ``minutes_later``."""
+    receiver = await _setup_receiver(
+        hass,
+        receiver_entry_builder,
+        devices={
+            _RESTORE_KEY: {
+                CONF_MODEL: "Acurite-606TX",
+                DEVICE_FIELDS: ["temperature_C"],
+            }
+        },
+    )
+    _feed(
+        _coordinator(hass, receiver),
+        {"model": "Acurite-606TX", "id": 42, "temperature_C": 20.5},
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(_RESTORE_EID).state == "20.5"
+    heard_at = _coordinator(hass, receiver).last_seen[_RESTORE_KEY]
+
+    with freeze_time(heard_at + timedelta(minutes=minutes_later)):
+        assert await hass.config_entries.async_reload(receiver.entry_id)
+        await hass.async_block_till_done()
+    return receiver, heard_at
+
+
+async def test_reload_keeps_a_current_value_and_its_timeout(
+    hass, receiver_entry_builder
+):
+    """A reload neither hides a current value nor gives it a fresh timeout."""
+    receiver, heard_at = await _reload_after_live_reading(
+        hass, receiver_entry_builder, minutes_later=9
+    )
+    coordinator = _coordinator(hass, receiver)
+    assert hass.states.get(_RESTORE_EID).state == "20.5"
+    assert coordinator.last_seen[_RESTORE_KEY] == heard_at
+
+    # Still nothing new by the original deadline: unavailable, as without a reload.
+    with freeze_time(heard_at + timedelta(minutes=10, seconds=1)):
+        await coordinator._async_watchdog(dt_util.utcnow())
+        await hass.async_block_till_done()
+    assert hass.states.get(_RESTORE_EID).state == "unavailable"
+
+
+async def test_reload_does_not_bring_back_a_silent_device(hass, receiver_entry_builder):
+    """A device past its timeout stays unavailable through a reload."""
+    with freeze_time(dt_util.utcnow()):
+        await _reload_after_live_reading(hass, receiver_entry_builder, minutes_later=11)
+    # Written during setup, under the later clock.
+    assert hass.states.get(_RESTORE_EID).state == "unavailable"
+
+
+async def test_reload_does_not_confirm_an_unheard_restored_value(
+    hass, receiver_entry_builder
+):
+    """Restart, then reload before any message: still unconfirmed."""
+    stored = {"native_value": 20.5, "native_unit_of_measurement": "°C"}
+    mock_restore_cache_with_extra_data(hass, [(State(_RESTORE_EID, "20.5"), stored)])
+    receiver = await _setup_receiver(
+        hass,
+        receiver_entry_builder,
+        devices={
+            _RESTORE_KEY: {
+                CONF_MODEL: "Acurite-606TX",
+                DEVICE_FIELDS: ["temperature_C"],
+            }
+        },
+    )
+    assert await hass.config_entries.async_reload(receiver.entry_id)
+    await hass.async_block_till_done()
+
+    assert hass.states.get(_RESTORE_EID).state == "unavailable"
+
+
+async def test_session_forgets_removed_devices_and_receivers(
+    hass, receiver_entry_builder
+):
+    """Nothing heard outlives the device, or the receiver, it belongs to."""
+    receiver, _ = await _reload_after_live_reading(
+        hass, receiver_entry_builder, minutes_later=1
+    )
+    session = _coordinator(hass, receiver).session
+    assert session.heard == {_RESTORE_KEY: {"T"}}
+
+    session.last_seen["Gone-1"] = dt_util.utcnow()
+    session.heard["Gone-1"] = {"T"}
+    session.forget_all_but({_RESTORE_KEY})
+    assert set(session.last_seen) == set(session.heard) == {_RESTORE_KEY}
+
+    _coordinator(hass, receiver).forget_device(_RESTORE_KEY)
+    assert session.last_seen == session.heard == {}
+
+    assert await hass.config_entries.async_remove(receiver.entry_id)
+    assert receiver.entry_id not in hass.data[DOMAIN][DATA_SESSION]
