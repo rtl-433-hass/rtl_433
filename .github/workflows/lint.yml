@@ -7,6 +7,9 @@ on:
   pull_request:
     branches:
       - "main"
+  # The merge queue tests its own temporary commit and waits for every required
+  # check to report on it. Without this trigger the queue times out.
+  merge_group:
 
 permissions: {}
 
