@@ -3235,8 +3235,12 @@ _RESTORE_KEY = "Acurite-606TX-42"
 _RESTORE_EID = "sensor.acurite_606tx_42_temperature"
 
 
-def _backlog_before_platforms(monkeypatch, messages) -> None:
-    """Deliver ``messages`` as they usually arrive: before the platforms exist."""
+def _backlog_before_platforms(messages):
+    """Deliver ``messages`` as they usually arrive: before the platforms exist.
+
+    A context manager, so it is undone before the autouse fixture that patches the
+    same method; undoing them in the other order would leak that fixture's patch.
+    """
     start = Rtl433Coordinator.async_start
 
     async def _start(self) -> None:
@@ -3244,25 +3248,24 @@ def _backlog_before_platforms(monkeypatch, messages) -> None:
         for message in messages:
             _feed(self, message)
 
-    monkeypatch.setattr(Rtl433Coordinator, "async_start", _start)
+    return patch.object(Rtl433Coordinator, "async_start", _start)
 
 
 async def test_event_entity_is_created_when_the_backlog_holds_a_press(
-    hass, receiver_entry_builder, monkeypatch
+    hass, receiver_entry_builder
 ):
     """A replayed press cached before setup must not stop the entity loading."""
     sent = (dt_util.utcnow() - timedelta(minutes=2)).isoformat()
-    _backlog_before_platforms(
-        monkeypatch,
-        [{"model": "Acurite-606TX", "id": 42, "button": "A", "time": sent}],
-    )
-    await _setup_receiver(
-        hass,
-        receiver_entry_builder,
-        devices={
-            _RESTORE_KEY: {CONF_MODEL: "Acurite-606TX", DEVICE_FIELDS: ["button"]}
-        },
-    )
+    with _backlog_before_platforms(
+        [{"model": "Acurite-606TX", "id": 42, "button": "A", "time": sent}]
+    ):
+        await _setup_receiver(
+            hass,
+            receiver_entry_builder,
+            devices={
+                _RESTORE_KEY: {CONF_MODEL: "Acurite-606TX", DEVICE_FIELDS: ["button"]}
+            },
+        )
 
     assert hass.states.get("event.acurite_606tx_42_button").state == "unknown"
 
@@ -3289,7 +3292,6 @@ async def test_event_entity_is_created_when_the_backlog_holds_a_press(
 async def test_restored_sensor_after_a_restart(
     hass,
     receiver_entry_builder,
-    monkeypatch,
     before_platforms,
     stored_age,
     messages,
@@ -3310,18 +3312,17 @@ async def test_restored_sensor_after_a_restart(
         }
         for age, value in messages
     ]
-    if before_platforms:
-        _backlog_before_platforms(monkeypatch, frames)
-    receiver = await _setup_receiver(
-        hass,
-        receiver_entry_builder,
-        devices={
-            _RESTORE_KEY: {
-                CONF_MODEL: "Acurite-606TX",
-                DEVICE_FIELDS: ["temperature_C"],
-            }
-        },
-    )
+    with _backlog_before_platforms(frames if before_platforms else []):
+        receiver = await _setup_receiver(
+            hass,
+            receiver_entry_builder,
+            devices={
+                _RESTORE_KEY: {
+                    CONF_MODEL: "Acurite-606TX",
+                    DEVICE_FIELDS: ["temperature_C"],
+                }
+            },
+        )
     if not before_platforms:
         assert hass.states.get(_RESTORE_EID).state == "unavailable"
         for frame in frames:
