@@ -1826,9 +1826,9 @@ async def test_a_receiver_setting_retires_the_location_wide_override(
     Older entries carry a single ``manage_settings`` in ``entry.options`` that
     shadows every receiver's own value, and the options flow still writes it.
     Leaving it in place would make this command store a value nothing ever reads,
-    so it is retired -- but not before any receiver that had no answer of its own
-    inherits the one that was in force, which is what keeps the *other* receiver's
-    behaviour exactly as it was a moment ago.
+    so it is retired -- but not before every receiver takes on the one that was in
+    force, which is what keeps the *other* receivers' behaviour exactly as it was
+    a moment ago.
     """
     entry = await _setup_receiver(
         hass,
@@ -1836,6 +1836,8 @@ async def test_a_receiver_setting_retires_the_location_wide_override(
         receivers=[
             build_receiver_subentry(host="attic.local"),
             build_receiver_subentry(host="garage.local"),
+            # An answer of its own that the location's one was overriding.
+            build_receiver_subentry(host="shed.local", manage_settings=True),
         ],
         options={CONF_MANAGE_SETTINGS: False},
     )
@@ -1859,6 +1861,9 @@ async def test_a_receiver_setting_retires_the_location_wide_override(
     # The untouched receiver kept the value that was in force, rather than
     # silently reverting to the shipped default when the shadow lifted.
     assert receiver_subentry(entry, 1).data[CONF_MANAGE_SETTINGS] is False
+    # And so did the one whose stored answer was not the one in force: Home
+    # Assistant must not start controlling a radio because of another's setting.
+    assert receiver_subentry(entry, 2).data[CONF_MANAGE_SETTINGS] is False
 
 
 async def test_a_receiver_setting_for_an_unknown_receiver_is_refused(

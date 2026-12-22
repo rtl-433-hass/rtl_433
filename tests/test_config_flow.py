@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from freezegun import freeze_time
+import pytest
 
 from custom_components.rtl_433 import async_remove_config_entry_device
 from custom_components.rtl_433.const import (
@@ -52,6 +53,7 @@ from custom_components.rtl_433.const import (
     DEVICE_TIMEOUT_OVERRIDE,
     DOMAIN,
 )
+from custom_components.rtl_433.receiver_settings import _receiver_manage_settings
 from homeassistant.config_entries import SOURCE_HASSIO, SOURCE_USER
 from homeassistant.const import UnitOfVolume
 from homeassistant.data_entry_flow import FlowResultType
@@ -60,6 +62,7 @@ from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from homeassistant.util import dt as dt_util
 from tests.conftest import (
     build_location_entry,
+    build_receiver_subentry,
     receiver_id,
     receiver_scope,
     receiver_subentry,
@@ -2684,6 +2687,93 @@ async def test_subentry_flow_adds_a_second_receiver_to_a_location(
     assert [r.data[CONF_HOST] for r in receivers] == ["attic.local", "garage.local"]
     assert receivers[1].unique_id == "hub:garage.local:8433"
     assert receivers[1].title == "rtl_433 (garage.local)"
+
+
+@pytest.mark.parametrize(("shared", "asked"), [(True, False), (False, True)])
+async def test_an_added_receiver_keeps_its_own_radio_setting(
+    hass, receiver_entry_builder, shared, asked
+):
+    """A location-wide radio setting does not override the one just chosen.
+
+    Older versions store one ``manage_settings`` in the location's options, and
+    it wins over every receiver's own. A server added with it off would have had
+    its radio controlled anyway.
+    """
+    entry = receiver_entry_builder(
+        host="attic.local", options={CONF_MANAGE_SETTINGS: shared}
+    )
+    entry.add_to_hass(hass)
+
+    with patch(VALIDATE, return_value=True):
+        result = await _add_receiver(hass, entry, **{CONF_MANAGE_SETTINGS: asked})
+        await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    attic, garage = entry.subentries.values()
+    assert _receiver_manage_settings(entry, attic) is shared
+    assert _receiver_manage_settings(entry, garage) is asked
+
+
+async def test_reconfigure_changes_only_that_receivers_radio_setting(
+    hass, receiver_entry_builder
+):
+    """The form shows the setting in force, and saving it changes one receiver."""
+    entry = receiver_entry_builder(
+        receivers=[
+            build_receiver_subentry(host="attic.local", manage_settings=True),
+            build_receiver_subentry(host="garage.local", manage_settings=True),
+        ],
+        options={CONF_MANAGE_SETTINGS: False},
+    )
+    entry.add_to_hass(hass)
+
+    result = await entry.start_subentry_reconfigure_flow(hass, receiver_id(entry))
+    assert _schema_default(result, CONF_MANAGE_SETTINGS) is False
+    with patch(VALIDATE, return_value=True):
+        result = await hass.config_entries.subentries.async_configure(
+            result["flow_id"],
+            {
+                CONF_HOST: "attic.local",
+                CONF_PORT: 8433,
+                CONF_PATH: "/ws",
+                CONF_MANAGE_SETTINGS: True,
+            },
+        )
+        await hass.async_block_till_done()
+
+    assert result["reason"] == "reconfigure_successful"
+    attic, garage = entry.subentries.values()
+    assert _receiver_manage_settings(entry, attic) is True
+    assert _receiver_manage_settings(entry, garage) is False
+
+
+async def test_a_discovered_receiver_keeps_its_own_radio_setting(hass):
+    """The same holds for a server discovery adds to an existing location."""
+    existing = _radio_entry(host="old.local", port=8433, uid="radio-old")
+    existing.add_to_hass(hass)
+    hass.config_entries.async_update_entry(
+        existing, options={CONF_MANAGE_SETTINGS: True}
+    )
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_HASSIO},
+        data=_disc(host="new.local", port=9000, uid="radio-new"),
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"replaces": "__new__"}
+    )
+    with patch(VALIDATE, return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"],
+            {"location": existing.entry_id, CONF_MANAGE_SETTINGS: False},
+        )
+        await hass.async_block_till_done()
+
+    assert result["reason"] == "receiver_added"
+    old, new = existing.subentries.values()
+    assert _receiver_manage_settings(existing, old) is True
+    assert _receiver_manage_settings(existing, new) is False
 
 
 async def test_subentry_flow_refuses_a_server_already_configured(

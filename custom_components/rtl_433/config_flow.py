@@ -71,7 +71,11 @@ from .const import (
 )
 from .coordinator import CannotConnect, Rtl433Coordinator
 from .options_flow import Rtl433OptionsFlow
-from .receiver_settings import receiver_subentries
+from .receiver_settings import (
+    _receiver_manage_settings,
+    async_retire_shared_manage_settings,
+    receiver_subentries,
+)
 
 # Whether to dial the server over ``wss://`` instead of ``ws://``.
 CONF_SECURE = "secure"
@@ -253,7 +257,7 @@ STEP_USER_SCHEMA = vol.Schema(
 )
 
 
-def _reconfigure_schema(subentry: ConfigSubentry) -> vol.Schema:
+def _reconfigure_schema(entry: ConfigEntry, subentry: ConfigSubentry) -> vol.Schema:
     """Build the reconfigure form schema pre-filled from the subentry's data.
 
     Mirrors the connection subset of :data:`STEP_USER_SCHEMA` plus the
@@ -275,7 +279,7 @@ def _reconfigure_schema(subentry: ConfigSubentry) -> vol.Schema:
             vol.Optional(CONF_SECURE, default=data.get(CONF_SECURE, False)): bool,
             vol.Optional(
                 CONF_MANAGE_SETTINGS,
-                default=data.get(CONF_MANAGE_SETTINGS, DEFAULT_MANAGE_SETTINGS),
+                default=_receiver_manage_settings(entry, subentry),
             ): bool,
         }
     )
@@ -321,6 +325,7 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
                     or _receiver_by_unique_id(self.hass, unique_id) is not None
                 ):
                     return self.async_abort(reason="already_configured")
+                async_retire_shared_manage_settings(self.hass, self._get_entry())
                 return self.async_create_entry(
                     title=_receiver_title(host),
                     unique_id=unique_id,
@@ -375,6 +380,8 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
+                async_retire_shared_manage_settings(self.hass, entry)
+                subentry = self._get_reconfigure_subentry()
                 conn = {
                     CONF_HOST: host,
                     CONF_PORT: port,
@@ -424,7 +431,7 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_reconfigure_schema(subentry),
+            data_schema=_reconfigure_schema(entry, subentry),
             errors=errors,
         )
 
@@ -705,6 +712,7 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
                 else self.hass.config_entries.async_get_entry(chosen)
             )
             if location is not None:
+                async_retire_shared_manage_settings(self.hass, location)
                 self.hass.config_entries.async_add_subentry(
                     location,
                     ConfigSubentry(
