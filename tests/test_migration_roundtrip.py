@@ -1,11 +1,9 @@
-"""Config-entry round-trip migration tests guarding the compatibility contract.
+"""Config-entry round-trip migration tests guarding the identity contract.
 
 These tests exercise the *identity-preservation* guarantee of the migration
-ladder documented in ``COMPATIBILITY_CONTRACT.md`` — the ABI shared by the full
-HACS build and the future minimal Home Assistant Core build. Both builds read and
-write the same config entries, entity registry, and device registry, so migration
-must never duplicate or orphan a registry object, and must never downgrade an
-entry.
+ladder documented in ``COMPATIBILITY_CONTRACT.md``. Existing installs have config
+entries and registry records stored under these formats, so migration must never
+duplicate or orphan a registry object, and must never downgrade an entry.
 
 Unlike ``test_mut_migration_floor.py`` (which asserts each migration *step* in
 isolation), these tests seed a full registry snapshot using the contract's exact

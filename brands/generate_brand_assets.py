@@ -7,9 +7,8 @@ wordmark logo built around an RF broadcast glyph "((•))" and the "rtl_433"
 monospace wordmark.
 
 Outputs to ``custom_components/rtl_433/brand/`` — the in-repo location Home
-Assistant 2026.3+ serves directly (taking priority over the brands CDN). The
-same files are what a home-assistant/brands submission would use. Per the HA
-brands spec: square icon 256/512, logo shortest side 128-256 / 256-512, PNG,
+Assistant 2026.3+ serves directly (taking priority over the brands CDN). Per the
+HA brands spec: square icon 256/512, logo shortest side 128-256 / 256-512, PNG,
 transparent, trimmed.
   brand/icon.png        256x256
   brand/icon@2x.png     512x512
