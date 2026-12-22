@@ -34,6 +34,7 @@ from .const import (
     CONF_HOST,
     CONF_IGNORED_DEVICES,
     CONF_MANAGE_SETTINGS,
+    CONF_MERGED_LOCATIONS,
     CONF_PATH,
     CONF_PORT,
     DEFAULT_AVAILABILITY_TIMEOUT,
@@ -197,6 +198,11 @@ def async_retire_shared_manage_settings(
     hass.config_entries.async_update_entry(entry, options=options)
 
 
+def merged_locations(entry: ConfigEntry) -> dict[str, list[str]]:
+    """Return the locations merged into this one, as ``{entry_id: [receiver_id]}``."""
+    return entry.data.get(CONF_MERGED_LOCATIONS, {})
+
+
 def _receiver_connection(subentry: ConfigSubentry) -> tuple[Any, ...]:
     """Return the receiver's connection target and stable identity, as a tuple.
 
@@ -242,10 +248,9 @@ def _location_adopted_devices(entry: ConfigEntry) -> set[str]:
 
     Adoption and ignoring are both decisions about a *sensor*, so both lists live
     on the location entry -- and normally they are disjoint, because the approval
-    surfaces refuse to ignore a device that is already adopted. A deliberate
-    consolidation is where they can meet: folding a second receiver's install
-    into this location unions both lists, and a device one of them added while
-    the other explicitly hid it lands on both.
+    surfaces refuse to ignore a device that is already adopted. Merging two
+    locations keeps them disjoint too: a device one location uses and the other
+    ignores stays in use (:func:`~.location_merge.plan_location_merge`).
 
     The tie goes to ``ignored``. Hiding a device is the more specific statement
     and the more conservative outcome -- a sensor the user said they did not want

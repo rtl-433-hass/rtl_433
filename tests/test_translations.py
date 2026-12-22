@@ -15,6 +15,8 @@ fixture.
 
 ``config_flow.py`` resolves under the ``config`` section of the file and
 ``options_flow.py`` under ``options``, matching how Home Assistant looks them up.
+The class in ``config_flow.py`` that adds a receiver to a location is the
+exception: its keys are under ``config_subentries``.
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ COMPONENT = Path(__file__).parent.parent / "custom_components" / "rtl_433"
 # rewritten source.
 _MUTMUT_MARKER = "__mutmut_"
 
+_SUBENTRY_HANDLER = "ReceiverSubentryFlowHandler"
+
 
 @dataclass
 class _FlowKeys:
@@ -72,10 +76,22 @@ def _source(module: str) -> str:
     return (COMPONENT / module).read_text(encoding="utf-8")
 
 
-def _collect(module: str, source: str) -> _FlowKeys:
-    """Walk a flow module's AST for every translation key it can render."""
+def _collect(module: str, source: str, *, subentry: bool = False) -> _FlowKeys:
+    """Walk a flow module's AST for every translation key it can render.
+
+    ``subentry`` picks the handler class that ``config_flow.py`` has for
+    receivers, which is otherwise left out.
+    """
     found = _FlowKeys()
     tree = ast.parse(source)
+    handler = [
+        node
+        for node in tree.body
+        if isinstance(node, ast.ClassDef) and node.name == _SUBENTRY_HANDLER
+    ]
+    tree.body = (
+        handler if subentry else [node for node in tree.body if node not in handler]
+    )
 
     for node in ast.walk(tree):
         # ``errors["base"] = "cannot_connect"`` -> an ``error`` key.
@@ -130,7 +146,11 @@ def translations() -> dict:
 
 @pytest.mark.parametrize(
     ("module", "section"),
-    [("config_flow.py", "config"), ("options_flow.py", "options")],
+    [
+        ("config_flow.py", "config"),
+        ("config_flow.py", "config_subentries"),
+        ("options_flow.py", "options"),
+    ],
 )
 def test_every_flow_key_has_an_english_string(module, section, translations):
     """Every abort, error, step and menu option the flow emits is translated.
@@ -144,8 +164,11 @@ def test_every_flow_key_has_an_english_string(module, section, translations):
             "flow source rewritten by mutmut; this source-driven check runs in "
             "the normal pytest job only"
         )
-    keys = _collect(module, source)
+    subentry = section == "config_subentries"
+    keys = _collect(module, source, subentry=subentry)
     strings = translations[section]
+    if subentry:
+        strings = strings["receiver"]
 
     assert keys.dynamic == set(), (
         "a flow key is built dynamically and cannot be checked here"

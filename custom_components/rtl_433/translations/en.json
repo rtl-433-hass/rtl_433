@@ -130,14 +130,24 @@
             "secure": "Connect over wss:// instead of ws:// (for a TLS reverse proxy).",
             "manage_settings": "When on, Home Assistant adopts this server's current SDR settings and re-applies them on every reconnect, and adds controls for frequency, gain, and more. Turn off to leave the server's own configuration untouched."
           }
+        },
+        "merge": {
+          "title": "Merge these two locations?",
+          "description": "This server already belongs to another location, **{source}**. You can merge that location into **{target}**. Everything in {source} moves to {target}, and {source} is then removed.\n\n- Receivers that move: {receivers}\n- Devices that move: {moved}\n- Devices that are already in both locations: {shared}\n\n{removed}\n\n{changes}\n\n**This can't be undone.** Make a backup of Home Assistant first. To leave both locations as they are, close this window."
         }
       },
       "abort": {
         "already_configured": "This rtl_433 server is already configured.",
-        "reconfigure_successful": "Connection settings updated."
+        "reconfigure_successful": "Connection settings updated.",
+        "locations_merged": "The locations were merged.",
+        "locations_merged_not_loaded": "The locations were merged, but the combined location did not start. Check it under Settings > Devices & services. Restarting Home Assistant may help.",
+        "merge_failed": "The locations could not be merged, and nothing was changed. Restart Home Assistant and try again. The Home Assistant log says what went wrong.",
+        "merge_location_disabled": "That server already belongs to another location. Enable this location first if you want to merge the two.",
+        "merge_unavailable": "That server already belongs to another location, and the two can't be merged right now. Check under Settings > Devices & services that both locations are working, then try again. The Home Assistant log says what is wrong."
       },
       "error": {
-        "cannot_connect": "Failed to connect. Check the host, port, and path, and that the rtl_433 server is reachable."
+        "cannot_connect": "Failed to connect. Check the host, port, and path, and that the rtl_433 server is reachable.",
+        "merge_changed": "One of the locations has changed, so merging them would no longer do what this said. Check the details again before you submit."
       }
     }
   },
@@ -348,8 +358,12 @@
       }
     },
     "history_merged_on_consolidation": {
-      "title": "Duplicate history dropped when merging {dropped}",
-      "description": "You moved **{dropped}** into the same location as **{kept}**, and both had been recording the same {count} entities. Home Assistant allows only one entity per sensor reading, so the merged location keeps the entity belonging to the receiver that was added first ({kept}) and the duplicate copies from {dropped} were removed along with their recorded history.\n\nThe readings themselves are not lost: the surviving entities now record whichever receiver receives the sensor. Only the second, duplicate copy of the history is gone.\n\nRemoved: {entities}"
+      "title": "Entities removed by merging locations: {location}",
+      "description": "Another location was merged into {location}. These entities were copies of ones that {location} already had, so they were removed along with their history: {entities}. Change any automations, scripts and dashboards that used them to use the copies in {location}."
+    },
+    "merged_location_not_loaded": {
+      "title": "rtl_433 location did not start: {location}",
+      "description": "Another location was merged into {location}, but {location} did not start afterwards. No history was lost. Restart Home Assistant. If {location} still doesn't start, the Home Assistant log says why."
     }
   },
   "config_panel": {
@@ -500,5 +514,19 @@
       "skip_calibration": "Skip for now",
       "adopt_failed": "The device was added, but calibration could not be opened: {error}. You can calibrate it later in Device settings."
     }
+  },
+  "common": {
+    "merge_removed": "**Entities that will be removed ({count})**\n\n{target} already has these, and only one copy of each can stay. The copies in {source} are removed, along with their history and any names you gave them. Automations, scripts and dashboards that use them stop working until you change them to use the copies in {target}.\n\n{entities}",
+    "merge_nothing_removed": "No entities will be removed. They all keep their names and history.",
+    "merge_more": "and {count} more",
+    "merge_changes": "**What else changes**",
+    "merge_shared_devices": "Devices that are in both locations keep the name, area and settings they have in {target}. Automations that were set up with the {source} copy of one of these devices, rather than with an entity, have to be changed.",
+    "merge_timeout": "Devices that move use the setting of {target} for when to mark a device unavailable: {new}. In {source} it was: {old}.",
+    "merge_timeout_by_type": "a time that depends on the type of device",
+    "merge_timeout_never": "never",
+    "merge_timeout_seconds": "after {seconds} seconds",
+    "merge_mappings": "The device mappings of the two locations differ for these fields, and those of {target} are used: {fields}. Entities from {source} for these fields may change or stop updating.",
+    "merge_kept_in_use": "These devices are ignored in one location and used in the other. They stay in use: {devices}",
+    "merge_source_disabled": "{source} is disabled. Its receivers and devices are turned on again."
   }
 }

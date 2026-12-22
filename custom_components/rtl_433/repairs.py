@@ -19,9 +19,10 @@ actionable* problems, not speculative ones). Three receiver-scoped issues live h
   server-side ``report_meta`` setting, so confirming sets a persisted per-receiver flag
   and the card otherwise clears itself once readable stamps arrive.
 
-Plus one location-scoped notice, :func:`async_raise_history_merged`, raised by
-``device_replace.async_consolidate_location`` when merging two locations forced a
-duplicate recorder history to be dropped.
+Plus two location-scoped notices, raised when two locations are merged
+(``location_merge.py``): :func:`async_raise_history_merged` lists the duplicate
+entities that had to be removed, and :func:`async_raise_merged_location_not_loaded`
+says that the merged location did not load.
 
 The coordinator owns no repairs policy: it exposes raw receiver state and this module
 decides what is worth a card. :func:`async_track_receiver_reachability` polls the
@@ -98,14 +99,15 @@ ISSUE_SAMPLE_RATE_LOW = "sample_rate_low_for_band"
 # actually silent, and re-firing their event entities and device triggers.
 ISSUE_EVENT_TIME_UNUSABLE = "event_time_unusable"
 
-# translation_key / issue_id prefix for the "duplicate history was dropped"
-# notice raised when a user consolidates two locations into one. Home Assistant
-# forbids two registry rows holding one unique_id, so when both locations had
-# been recording the same physical sensor exactly one of the two histories can
-# survive the merge -- the loss is mandated by the registry, not chosen. The
-# notice is what makes it visible, and names the receiver whose copy was dropped
-# so the user knows which recorder history to stop expecting.
+# translation_key / issue_id prefix for the notice listing the entities a location
+# merge removed. Home Assistant forbids two registry rows holding one unique_id,
+# so when both locations had been recording the same physical sensor only one of
+# the two entities, and its history, can stay.
 ISSUE_HISTORY_MERGED = "history_merged_on_consolidation"
+
+# translation_key / issue_id prefix for a location that did not load after another
+# was merged into it.
+ISSUE_MERGED_NOT_LOADED = "merged_location_not_loaded"
 
 # Conservative band heuristic for the sample-rate advisory. rtl_433 does not
 # auto-widen the sample rate when retuned via ``/cmd`` (unlike some CLI startup
@@ -243,41 +245,62 @@ def async_raise_motion_moved(hass: HomeAssistant) -> None:
 
 @callback
 def async_raise_history_merged(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    *,
-    kept: str,
-    dropped: str,
-    entity_ids: list[str],
+    hass: HomeAssistant, entry: ConfigEntry, source_id: str, entity_ids: list[str]
 ) -> None:
-    """Raise the "duplicate history dropped" notice for a consolidation.
+    """Raise the "duplicate entities removed" notice for a location merge.
 
-    ``kept`` and ``dropped`` are receiver titles: the entity of the
-    **earliest-added** receiver survives the merge, so ``dropped`` names the
-    later one, whose duplicate rows were removed. ``entity_ids`` is the removed
-    set, listed in the card so the user can see exactly what stopped recording.
+    ``entry`` is the location that was kept and ``source_id`` the entry id of the
+    other one. ``entity_ids`` are the copies being removed. The confirmation
+    listed them too, but may have shortened the list, and is gone by the time an
+    automation is found not to work.
 
-    Scoped to the surviving location's entry id, not to a receiver: the merge is
-    one event about one location, and a second consolidation into the same
-    location should replace the notice rather than stack a second card. It is
-    ``is_persistent`` so it survives a restart -- the user has to see it once,
-    and there is nothing to re-detect afterwards that would raise it again.
+    One card per merge. If a merge is finished in two goes, the second adds to
+    the card of the first. It is ``is_persistent`` because nothing would raise it
+    again after a restart.
     """
+    issue_id = f"{ISSUE_HISTORY_MERGED}_{entry.entry_id}_{source_id}"
+    raised = ir.async_get(hass).async_get_issue(DOMAIN, issue_id)
+    if raised is not None and raised.translation_placeholders:
+        earlier = raised.translation_placeholders["entities"].split(", ")
+        entity_ids = [*entity_ids, *earlier]
+    entity_ids = sorted(set(entity_ids))
     ir.async_create_issue(
         hass,
         DOMAIN,
-        f"{ISSUE_HISTORY_MERGED}_{entry.entry_id}",
+        issue_id,
         is_fixable=False,
         is_persistent=True,
         severity=ir.IssueSeverity.WARNING,
         translation_key=ISSUE_HISTORY_MERGED,
         translation_placeholders={
-            "kept": kept,
-            "dropped": dropped,
-            "count": str(len(entity_ids)),
-            "entities": ", ".join(sorted(entity_ids)),
+            "location": entry.title,
+            "entities": ", ".join(entity_ids),
         },
     )
+
+
+@callback
+def async_raise_merged_location_not_loaded(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Say that a location did not load after another was merged into it."""
+    ir.async_create_issue(
+        hass,
+        DOMAIN,
+        f"{ISSUE_MERGED_NOT_LOADED}_{entry.entry_id}",
+        is_fixable=False,
+        severity=ir.IssueSeverity.ERROR,
+        translation_key=ISSUE_MERGED_NOT_LOADED,
+        translation_placeholders={"location": entry.title},
+    )
+
+
+@callback
+def async_clear_merged_location_not_loaded(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Clear :func:`async_raise_merged_location_not_loaded` once it has loaded."""
+    ir.async_delete_issue(hass, DOMAIN, f"{ISSUE_MERGED_NOT_LOADED}_{entry.entry_id}")
 
 
 @callback

@@ -8,6 +8,8 @@ stays focused on the lifecycle wiring.
 
 from __future__ import annotations
 
+from typing import Any
+
 from pyrtl_433.library import Registry, load_library, merge_overrides
 
 from homeassistant.config_entries import ConfigEntry
@@ -51,13 +53,30 @@ def _merge_entry_library(
     unexpected error is logged and the shipped inputs (copied) are returned so a
     bad override never crashes setup.
     """
-    overrides = entry.data.get(CONF_USER_MAPPINGS) or {}
+    return merge_user_mappings(
+        entry.title,
+        entry.data.get(CONF_USER_MAPPINGS) or {},
+        shipped_registry,
+        shipped_skip_keys,
+    )
+
+
+def merge_user_mappings(
+    title: str,
+    overrides: dict[str, Any],
+    shipped_registry: Registry,
+    shipped_skip_keys: set[str],
+) -> tuple[Registry, set[str]]:
+    """Merge one override object over the shipped library, as setup does.
+
+    ``title`` only names the location in the log.
+    """
     try:
         return merge_overrides(shipped_registry, shipped_skip_keys, overrides)
     except Exception:  # noqa: BLE001 - never let a bad override crash setup
         LOGGER.warning(
             "Failed to merge user mappings for receiver %s; using shipped library",
-            entry.title,
+            title,
             exc_info=True,
         )
         return (

@@ -2776,27 +2776,6 @@ async def test_a_discovered_receiver_keeps_its_own_radio_setting(hass):
     assert _receiver_manage_settings(existing, new) is False
 
 
-async def test_subentry_flow_refuses_a_server_already_configured(
-    hass, receiver_entry_builder
-):
-    """The same endpoint cannot be added twice, even into a different location.
-
-    Home Assistant only enforces subentry unique_ids within one entry, so the
-    guard scans every location: two coordinators against one server would be two
-    sockets reading the same frames.
-    """
-    entry = receiver_entry_builder(host="attic.local")
-    entry.add_to_hass(hass)
-    other = receiver_entry_builder(host="garage.local")
-    other.add_to_hass(hass)
-
-    with patch(VALIDATE, return_value=True):
-        result = await _add_receiver(hass, entry)
-
-    assert result["type"] is FlowResultType.ABORT
-    assert result["reason"] == "already_configured"
-
-
 async def test_subentry_flow_reports_an_unreachable_server(
     hass, receiver_entry_builder
 ):
@@ -2933,19 +2912,16 @@ async def test_subentry_flow_probes_the_server_the_user_typed(
     assert probed == [(True, "garage.local", 9443, "/stream", True)]
 
 
-async def test_subentry_flow_refuses_a_server_already_keyed_by_its_radio_id(
-    hass, receiver_entry_builder
-):
+async def test_subentry_flow_refuses_a_server_already_keyed_by_its_radio_id(hass):
     """A discovered receiver blocks a manual add of the same endpoint.
 
     Its unique_id is the radio's stable id, so only the host:port half of the
     guard can recognise it -- and without that half a second coordinator would
-    open a second socket onto the same server.
+    open a second socket onto the same server. A server in *another* location is
+    offered as a merge instead; see ``test_location_merge.py``.
     """
-    entry = receiver_entry_builder(host="attic.local")
+    entry = _radio_entry(host="garage.local", port=8433, uid="serial:0123")
     entry.add_to_hass(hass)
-    discovered = _radio_entry(host="garage.local", port=8433, uid="serial:0123")
-    discovered.add_to_hass(hass)
 
     with patch(VALIDATE, return_value=True):
         result = await _add_receiver(hass, entry)
