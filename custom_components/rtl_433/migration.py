@@ -17,6 +17,8 @@ lifecycle in ``__init__.py``:
   template gained a receiver segment.
 * :func:`_copy_sdr_store` -- the same step's copy of the managed radio settings onto
   the key the receiver's coordinator reads.
+* :func:`_recover_unsaved_rekey` -- the same step's re-key, repeated from
+  ``async_setup_entry`` in case the registry was never saved.
 * :func:`_cleanup_phantom_unknown_device` /
   :func:`_migrate_motion_event_to_binary_sensor` — idempotent cleanups driven from
   ``async_setup_entry`` on every startup (a pre-fix phantom ``unknown`` device and
@@ -27,11 +29,14 @@ lifecycle in ``__init__.py``:
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from pyrtl_433.library import (
     USER_OVERRIDE_FILENAME,
+    Registry,
     event_driven_field_keys,
+    lookup,
     normalize_overrides,
 )
 import yaml
@@ -40,8 +45,10 @@ from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.util.ulid import bytes_to_ulid
 
 from . import repairs
+from .aggregator import LAST_SEEN_FIELD, LINK_FIELD_KEYS, is_link_field
 from .const import (
     CONF_AVAILABILITY_TIMEOUT,
     CONF_DEVICE_KEY,
@@ -107,15 +114,6 @@ _LAST_SEEN_OBJECT_SUFFIX = "last_seen"
 # export because the spelling is retired -- only entries written by an older
 # version still carry it, and the v3 step below is the last thing that reads it.
 _LEGACY_RECEIVER_SEGMENT = "hub"
-
-# The ``object_suffix`` tails of the three **link** fields -- the measurements
-# that describe one receiver's reception of a sensor rather than the sensor
-# itself. Their template gained a receiver segment when a location grew several
-# receivers (``entity.field_unique_id``), so v2's three-segment rows have to be
-# re-keyed or the rebuilt four-segment entities mint ``_2`` entity_ids beside
-# the stranded originals. Frozen literals for the same reason as the marker
-# above: these are the tails v2 actually wrote.
-_LINK_OBJECT_SUFFIXES = frozenset({"rssi", "snr", _LAST_SEEN_OBJECT_SUFFIX})
 
 # The v2 receiver entry's own connection keys. They describe *one server*, so the
 # v3 step moves them onto the receiver subentry it creates and strips them from
@@ -443,6 +441,61 @@ def _rehome_device_objects(
         dev_reg.async_update_device(device.id, new_config_entry_id=receiver_entry_id)
 
 
+def migrated_receiver_id(entry_id: str) -> str:
+    """Return the subentry id the v3 step gives a v2 entry's receiver.
+
+    Derived from the entry id rather than random, for two reasons. Home Assistant
+    saves config entries and registries at different times, so a power cut can
+    leave registry rows that already name the new receiver beside an entry that
+    is still at version 2. Running the step again has to produce the same id, or
+    those rows name a receiver that does not exist. And a location that has a
+    receiver with this id is known to have been upgraded from v2, while one that
+    was created new never has it (:func:`_recover_unsaved_rekey`).
+
+    Home Assistant accepts any string as a subentry id. This one is formatted as
+    a ULID like the ids it generates itself.
+    """
+    digest = hashlib.sha256(f"{DOMAIN}:{entry_id}:receiver".encode()).digest()
+    return bytes_to_ulid(digest[:16])
+
+
+def _rekey_entity(
+    entity_registry: er.EntityRegistry, row: er.RegistryEntry, new_unique_id: str
+) -> None:
+    """Give ``row`` its new unique_id, keeping the older row if both exist.
+
+    Both can exist when entities were rebuilt before their originals were
+    re-keyed, for example after a downgrade and a second upgrade. The row that
+    was created first holds the history, dashboards and automations, so it gets
+    the unique_id that is in use. The other row takes the retired one. It is not
+    removed, because it may have recorded history of its own; Home Assistant
+    shows it as no longer provided and the user can delete it.
+
+    A row that is not older than the current holder is left alone, which is also
+    what makes a second run a no-op after a swap.
+    """
+    holder_id = entity_registry.async_get_entity_id(
+        row.domain, row.platform, new_unique_id
+    )
+    if holder_id is None:
+        entity_registry.async_update_entity(row.entity_id, new_unique_id=new_unique_id)
+        return
+    if row.created_at >= entity_registry.entities[holder_id].created_at:
+        return
+    # A unique_id has to be free before it can be assigned.
+    entity_registry.async_update_entity(holder_id, new_unique_id=f"{new_unique_id}:")
+    entity_registry.async_update_entity(row.entity_id, new_unique_id=new_unique_id)
+    entity_registry.async_update_entity(holder_id, new_unique_id=row.unique_id)
+    LOGGER.warning(
+        "%s and %s are the same entity. %s is older and stays in use; %s is no "
+        "longer updated and can be deleted",
+        row.entity_id,
+        holder_id,
+        row.entity_id,
+        holder_id,
+    )
+
+
 def _migrate_receiver_control_unique_ids(
     entry: ConfigEntry, receiver_id: str, entity_registry: er.EntityRegistry
 ) -> None:
@@ -492,13 +545,51 @@ def _migrate_receiver_control_unique_ids(
         # Sliced by ``len(old_prefix)`` rather than split on ":" so the suffix is
         # carried across byte-for-byte, matching the frozen template exactly.
         object_suffix = regent.unique_id[len(old_prefix) :]
-        entity_registry.async_update_entity(
-            regent.entity_id, new_unique_id=f"{new_prefix}{object_suffix}"
-        )
+        _rekey_entity(entity_registry, regent, f"{new_prefix}{object_suffix}")
+
+
+def _link_claims(
+    registry: Registry, record: dict[str, Any], domain: str, object_suffix: str
+) -> list[bool]:
+    """Return which of a device's fields build ``{domain}`` entities on a suffix.
+
+    One item per field, true for a link field, in the order the platforms build
+    them: stored fields sorted, then "Last seen". The first is therefore the one
+    that owned a three-segment row in v2, where the fields shared one unique_id.
+    Link fields missing from the stored set come last, so they are considered
+    only when nothing the device is known to report claims the suffix.
+
+    Resolved through the location's merged library and the device's model, as
+    entity creation does, because a user mapping can move ``rssi`` to another
+    suffix, or another field onto ``rssi``.
+    """
+    model = record.get(CONF_MODEL, "")
+    stored = set(record.get(DEVICE_FIELDS, []))
+    claims: list[bool] = []
+    for field_key in (
+        *sorted(stored),
+        LAST_SEEN_FIELD,
+        *sorted(LINK_FIELD_KEYS - stored - {LAST_SEEN_FIELD}),
+    ):
+        if field_key == LAST_SEEN_FIELD:
+            built = ("sensor", _LAST_SEEN_OBJECT_SUFFIX)
+        else:
+            descriptor = lookup(field_key, model, registry)
+            if descriptor is None:
+                continue
+            built = (descriptor.platform, descriptor.object_suffix)
+        if built == (domain, object_suffix):
+            claims.append(is_link_field(field_key))
+    return claims
 
 
 def _migrate_link_field_unique_ids(
-    entry: ConfigEntry, receiver_id: str, entity_registry: er.EntityRegistry
+    entry: ConfigEntry,
+    receiver_id: str,
+    entity_registry: er.EntityRegistry,
+    registry: Registry,
+    *,
+    from_v2: bool = True,
 ) -> None:
     """Give this entry's ``rssi`` / ``snr`` / ``last_seen`` rows a receiver segment.
 
@@ -518,8 +609,14 @@ def _migrate_link_field_unique_ids(
     Runs *after* :func:`_migrate_receiver_control_unique_ids`, which is what makes
     the segment count sufficient to recognise a device field: a ``device_key``
     cannot contain ``:`` (``pyrtl_433.naming.safe_token`` maps it to ``_``) and a
-    config entry id is a ULID, so a three-segment id whose tail is a link suffix
-    is a device field once the receiver-owned rows have four segments.
+    config entry id is a ULID, so a three-segment id is a device field once the
+    receiver-owned rows have four segments. Whether it is a *link* field is
+    decided by the field that builds it, not by its suffix (:func:`_link_claims`).
+
+    ``from_v2`` says every three-segment row was written by v2, so when a link
+    field and another field share a suffix the row belongs to whichever was built
+    first. At version 3 the same id may be the other field's own current one, so
+    a shared suffix is left alone.
 
     Not a ``device_replace`` re-key, despite touching a nested device's entities:
     that helper is the only sanctioned place to change the ``device_key`` a row
@@ -536,12 +633,46 @@ def _migrate_link_field_unique_ids(
         if not regent.unique_id.startswith(prefix):
             continue
         parts = regent.unique_id.split(":")
-        if len(parts) != 3 or parts[2] not in _LINK_OBJECT_SUFFIXES:
+        if len(parts) != 3:
             continue
-        entity_registry.async_update_entity(
-            regent.entity_id,
-            new_unique_id=f"{parts[0]}:{parts[1]}:{receiver_id}:{parts[2]}",
+        record = entry.data.get(CONF_DEVICES, {}).get(parts[1], {})
+        claims = _link_claims(registry, record, regent.domain, parts[2])
+        if not claims or not (claims[0] if from_v2 else all(claims)):
+            continue
+        _rekey_entity(
+            entity_registry,
+            regent,
+            f"{parts[0]}:{parts[1]}:{receiver_id}:{parts[2]}",
         )
+
+
+def _recover_unsaved_rekey(
+    entry: ConfigEntry, entity_registry: er.EntityRegistry, registry: Registry
+) -> None:
+    """Repeat the v3 re-key if the registry it was made in was never saved.
+
+    Home Assistant writes config entries to disk after a second, but registries
+    after ten seconds, or three minutes during startup. Losing power in between
+    leaves an entry at version 3, which the migration skips, beside a registry
+    still holding the v2 unique_ids. Every receiver control and link field would
+    then be created again and the originals left behind with their history.
+
+    Runs on every setup, before the platforms build anything, and finds nothing
+    to do once the registry has been saved. It is limited to a location whose
+    only receiver is the one the upgrade created: that receiver owns every v2
+    row, whereas one created new, or whose receivers have changed since, may
+    hold rows this has no business re-keying.
+    """
+    receiver_id = migrated_receiver_id(entry.entry_id)
+    if [item.subentry_id for item in receiver_subentries(entry)] != [receiver_id]:
+        return
+    # A device keyed ``hub`` makes the controls unrecognizable. The migration
+    # has already said so, and it does not need repeating on every start.
+    if _LEGACY_RECEIVER_SEGMENT not in entry.data.get(CONF_DEVICES, {}):
+        _migrate_receiver_control_unique_ids(entry, receiver_id, entity_registry)
+    _migrate_link_field_unique_ids(
+        entry, receiver_id, entity_registry, registry, from_v2=False
+    )
 
 
 def _migrate_entry_to_location(hass: HomeAssistant, entry: ConfigEntry) -> str:
@@ -581,6 +712,7 @@ def _migrate_entry_to_location(hass: HomeAssistant, entry: ConfigEntry) -> str:
         return existing[0].subentry_id
 
     subentry = ConfigSubentry(
+        subentry_id=migrated_receiver_id(entry.entry_id),
         data={key: entry.data[key] for key in _RECEIVER_DATA_KEYS if key in entry.data},
         subentry_type=SUBENTRY_TYPE_RECEIVER,
         title=entry.title,
@@ -913,12 +1045,17 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Before the registry is touched: this is the one part of the step that
         # can fail, and it is retried from the top.
         await _copy_sdr_store(hass, entry, receiver_id)
+        shipped_registry, shipped_skip_keys = await _async_load_library(hass)
+        registry, _ = _merge_entry_library(
+            hass, entry, shipped_registry, shipped_skip_keys
+        )
         entity_registry = er.async_get(hass)
         # Controls first: that is what leaves the receiver-owned rows at four
         # segments, so the link sweep can recognise a device field by segment
-        # count alone.
+        # count alone. Both run again on the next setup if this registry is lost
+        # before it is saved (:func:`_recover_unsaved_rekey`).
         _migrate_receiver_control_unique_ids(entry, receiver_id, entity_registry)
-        _migrate_link_field_unique_ids(entry, receiver_id, entity_registry)
+        _migrate_link_field_unique_ids(entry, receiver_id, entity_registry, registry)
         # One write for the strip and the bump, as in the minor steps above.
         # The connection keys are gone from the location's data (they live on
         # the receiver subentry now) and so is the server's ``unique_id``: a

@@ -101,6 +101,7 @@ from .library import _async_load_library, _merge_entry_library
 from .migration import (
     _cleanup_phantom_unknown_device,
     _migrate_motion_event_to_binary_sensor,
+    _recover_unsaved_rekey,
     async_migrate_entry,
 )
 from .receiver_settings import (
@@ -462,6 +463,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return DEFAULT_MOTION_CLEAR_DELAY
 
     device_registry = dr.async_get(hass)
+    _recover_unsaved_rekey(entry, er.async_get(hass), entry_registry)
     _cleanup_phantom_unknown_device(hass, entry, device_registry)
     _migrate_motion_event_to_binary_sensor(hass, entry, er.async_get(hass))
 

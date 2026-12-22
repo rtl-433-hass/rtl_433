@@ -312,10 +312,16 @@ on top:
   already-adopted device, override and calibration is preserved untouched.
 - **The v2 → v3 step turns each existing entry into its own LOCATION**, keeping
   its `entry_id` (which is what makes the merged-device identifiers and the
-  unioned field unique_ids byte-identical across the break), minting one receiver
+  unioned field unique_ids byte-identical across the break), adding one receiver
   subentry for the server it already was, re-keying the `:hub:` receiver-owned
   rows onto `:receiver:{subentry_id}:`, and inserting the receiver segment into
-  the three link fields. The managed SDR settings are **copied** to the
+  the three link fields. That subentry's id is **derived from the `entry_id`**
+  (`migrated_receiver_id`), and `_recover_unsaved_rekey` repeats the re-key on
+  every setup, because Home Assistant saves config entries and registries at
+  different times and a power cut can lose either one. The recovery touches only a
+  location whose sole receiver is the one the upgrade created, and never deletes a
+  row. Link rows are recognized by the **field** that builds the suffix, resolved
+  through the merged library, never by the literal suffix. The managed SDR settings are **copied** to the
   receiver's Store key before the version bump (`_copy_sdr_store`); a copy that
   fails raises `ConfigEntryNotReady` so the step is retried rather than finished
   without them, and the v2 file is left in place. It is deliberately

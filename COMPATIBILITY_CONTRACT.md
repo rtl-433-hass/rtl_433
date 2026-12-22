@@ -64,54 +64,54 @@ New entries are created at `version=3, minor_version=1`. A v3 entry is a
   unsupported. Core MUST raise its own guard to `> 3` and MUST implement the
   v2(minor 8) → v3 step before it can coexist with this build.
 
-### `async_migrate_entry` ladder (`migration.py:632-871`)
+### `async_migrate_entry` ladder (`migration.py:830-1075`)
 
 Entry point rejects future schemas first:
 
-- **`migration.py:686-688`** — `if entry.version > 3: return False` (downgrade from
+- **`migration.py:885-887`** — `if entry.version > 3: return False` (downgrade from
   a future schema is unsupported).
 
-**Version 1 → 2** (`migration.py:690-704`): the 0.1.0 per-device-entry model → the
+**Version 1 → 2** (`migration.py:889-903`): the 0.1.0 per-device-entry model → the
 single-server ("hub") model.
-- `migration.py:690-701` — a legacy **device** entry (`CONF_ENTRY_TYPE ==
+- `migration.py:889-900` — a legacy **device** entry (`CONF_ENTRY_TYPE ==
   ENTRY_TYPE_DEVICE`) processed on its own re-homes its registry objects to the
   parent server entry (`CONF_RECEIVER_ENTRY_ID`), then sets `version=2,
   minor_version=2` and returns `True`. The parent later folds and removes it.
-- `migration.py:704` — a **server** entry consolidates all child device entries
+- `migration.py:903` — a **server** entry consolidates all child device entries
   into `entry.data[CONF_DEVICES]` (via `_migrate_receiver_entry`,
-  `migration.py:584`), re-homing their registry objects before removal. Then it
+  `migration.py:782`), re-homing their registry objects before removal. Then it
   falls through the minor ladder below.
 
 **Minor-version ladder** — gated as a whole on `if entry.version <= 2`
-(`migration.py:706`), because each step below tests only `minor_version` and a v3
+(`migration.py:905`), because each step below tests only `minor_version` and a v3
 entry restarts at `minor_version = 1`; an ungated ladder would read that as an
 install stuck at v2 minor 1 and walk the v2 steps again. Each step is then guarded
 by `if (entry.minor_version or 1) < N`:
 
-- **→ minor 2** (`migration.py:712-724`): seed this entry's
+- **→ minor 2** (`migration.py:911-923`): seed this entry's
   `entry.data[CONF_USER_MAPPINGS]` from any pre-existing legacy
   `<config>/rtl_433_mappings.yaml` (read once in the executor; never modified or
   deleted). Sets `version=2, minor_version=2`.
-- **→ minor 3** (`migration.py:726-731`): disable any already-created per-device
+- **→ minor 3** (`migration.py:925-930`): disable any already-created per-device
   "Last seen" sensors (unique-id tail `:last_seen`), which now ship
   disabled-by-default. Sets `minor_version=3`.
-- **→ minor 4** (`migration.py:733-754`): drop a `CONF_AVAILABILITY_TIMEOUT`
+- **→ minor 4** (`migration.py:932-953`): drop a `CONF_AVAILABILITY_TIMEOUT`
   option still pinned to the legacy global default
   (`LEGACY_DEFAULT_AVAILABILITY_TIMEOUT == 600`) so the new device-class-aware
   defaults apply; a user-set non-default value is preserved. Sets
   `minor_version=4`.
-- **→ minor 5** (`migration.py:756-763`): rewrite already-persisted doorbell
+- **→ minor 5** (`migration.py:955-962`): rewrite already-persisted doorbell
   `event_types` from the raw `"0"`/`"1"` strings to the standardized
   `"ring"`/`"secret_knock"` types. Removes no entity; the doorbell unique_id /
   `object_suffix` is unchanged. Sets `minor_version=5`.
-- **→ minor 6** (`migration.py:765-773`): re-enable the "Last seen" sensor for
+- **→ minor 6** (`migration.py:964-972`): re-enable the "Last seen" sensor for
   event-driven devices (which now never expire) — only instances the integration
   disabled at minor 3, not ones the user disabled. Sets `minor_version=6`.
-- **→ minor 7** (`migration.py:775-798`): repeat the minor-4 cleanup — strip a
+- **→ minor 7** (`migration.py:974-997`): repeat the minor-4 cleanup — strip a
   `CONF_AVAILABILITY_TIMEOUT` still equal to the legacy default (600) that the
   options flow used to re-persist on save. The options flow no longer writes the
   sentinel, so the cleanup does not need to repeat. Sets `minor_version=7`.
-- **→ minor 8** (`migration.py:801-831`): strip the retired `discovery_enabled`
+- **→ minor 8** (`migration.py:1000-1030`): strip the retired `discovery_enabled`
   key, which gates nothing now that a device is created only once the user adopts
   it. `data` / `options` are rewritten only when the key was actually present.
   Sets `minor_version=8`.
@@ -121,36 +121,50 @@ by `if (entry.minor_version or 1) < N`:
 > to minor 2; the parent folds and removes it later. Either ordering converges.
 
 > The minor-3 / minor-6 "Last seen" sweeps deliberately address the **three-segment
-> v2** unique_id shape (`migration.py:330-335`, `migration.py:350`). They run inside
+> v2** unique_id shape (`migration.py:337-342`, `migration.py:357`). They run inside
 > the v2 ladder, strictly before the v3 step re-keys those rows, so the rows they
 > have to find are still at three segments.
 
-**Version 2 (minor 8) → 3** (`migration.py:834-871`): the entry stops being one
+**Version 2 (minor 8) → 3** (`migration.py:1033-1075`): the entry stops being one
 rtl_433 server and becomes a **location** holding one server.
 
-- `_migrate_entry_to_location` (`migration.py:538`) creates the single receiver
+- `_migrate_entry_to_location` (`migration.py:678`) creates the single receiver
   **subentry** that carries the connection target and the server identity, keeping
-  the entry's own `entry_id`. Without it a v2 entry cannot be set up at all.
-- `_copy_sdr_store` (`migration.py:592`) copies the managed radio settings from the
+  the entry's own `entry_id`. Without it a v2 entry cannot be set up at all. Its
+  `subentry_id` is **derived from the `entry_id`** (`migrated_receiver_id`,
+  `migration.py:444`), so repeating the step names the same receiver. The
+  derivation is frozen like the unique_id formats: it is stored inside them.
+- `_copy_sdr_store` (`migration.py:725`) copies the managed radio settings from the
   Store `rtl_433.sdr_{entry_id}` to `rtl_433.sdr_{receiver_subentry_id}`, unless
   the receiver already has some. It runs before the registry sweeps because it is
   the only part of the step that can fail: it then raises `ConfigEntryNotReady`,
   leaving the entry at version 2 to be retried. The v2 file is never modified or
   deleted.
-- `_migrate_receiver_control_unique_ids` (`migration.py:437`) re-keys every
+- `_migrate_receiver_control_unique_ids` (`migration.py:499`) re-keys every
   `f"{entry_id}:hub:{object_suffix}"` row onto
   `f"{entry_id}:receiver:{subentry_id}:{object_suffix}"`, in place via
   `async_update_entity`, so `entity_id`, recorder history and statistics survive.
   It runs **first**, which is what leaves the receiver-owned rows at four segments.
   If the entry has adopted a device literally keyed `hub` the sweep declines and
   logs, rather than mangling that device's fields.
-- `_migrate_link_field_unique_ids` (`migration.py:491`) then inserts the receiver
+- `_migrate_link_field_unique_ids` (`migration.py:586`) then inserts the receiver
   segment into the three **link** fields (`rssi` / `snr` / `last_seen`), turning
   `f"{entry_id}:{device_key}:{suffix}"` into
   `f"{entry_id}:{device_key}:{subentry_id}:{suffix}"`. Segment count alone
   identifies a device field at this point, because the receiver-owned rows already
-  carry four segments and a `device_key` can never contain a colon (§6).
-- `migration.py:857-866` — one write strips the connection keys and the server's
+  carry four segments and a `device_key` can never contain a colon (§6). Whether it
+  is a *link* field is decided by the field that builds that suffix for the
+  device's model in the location's merged library (`_link_claims`), not by the
+  suffix itself: a user mapping can give `rssi` another suffix, or give another
+  field the suffix `rssi`.
+- **Both re-keys run again on setup** (`_recover_unsaved_rekey`,
+  `migration.py:649`), before the platforms load. Home Assistant saves config
+  entries after a second but registries after ten seconds, or three minutes during
+  startup, so a power cut can leave a v3 entry beside a v2 registry. This runs only
+  while the location's sole receiver is the one the upgrade created. If a row's new
+  unique_id is already taken, the row created first gets it, the other takes the
+  old one, and neither is deleted (`_rekey_entity`).
+- `migration.py:1064-1073` — one write strips the connection keys and the server's
   `unique_id` from the location's data (a location is a user-named grouping with no
   hardware identity) and sets `version=3, minor_version=1`.
 - The conversion is deliberately **non-merging**: two of a user's existing entries
@@ -161,7 +175,7 @@ rtl_433 server and becomes a **location** holding one server.
   unique_id, every device-registry identifier, and the location link. That is the
   whole reason the v2 → v3 upgrade rewrites so little.
 
-- **`migration.py:871`** — `return True`.
+- **`migration.py:1075`** — `return True`.
 
 ---
 
@@ -185,7 +199,7 @@ Component provenance:
   coordinator, never passed in (`entity.py:254`, `self._location_id =
   coordinator.entry.entry_id`).
 - `receiver_subentry_id` == the receiver config subentry's `subentry_id`
-  (`coordinator/base.py:199`, `__init__.py:248`). The three receiver-owned rows
+  (`coordinator/base.py:199`, `__init__.py:249`). The three receiver-owned rows
   above are all built from the single helper
   `const.receiver_identity(entry_id, receiver_id)` (`const.py:130-145`), exposed as
   `coordinator.receiver_identity` (`coordinator/base.py:200`), so the prefix has
@@ -211,12 +225,12 @@ one entity or several.
 
 Migration sweeps depend on these tails and MUST stay valid:
 - device unique-id shape `{location_entry_id}:{device_key}:{object_suffix}`
-  (`migration.py:188-190`, `migration.py:527-534`);
-- `:motion` tail — legacy `event.*_motion` cleanup (`migration.py:163-223`);
-- `:last_seen` tail — Last-seen enable/disable sweeps (`migration.py:302`,
-  `migration.py:350`);
+  (`migration.py:192-197`, `migration.py:633-640`);
+- `:motion` tail — legacy `event.*_motion` cleanup (`migration.py:167-230`);
+- `:last_seen` tail — Last-seen enable/disable sweeps (`migration.py:309`,
+  `migration.py:357`);
 - the retired `:hub:` infix — read one last time by the v3 step
-  (`migration.py:476`) and written by nothing.
+  (`migration.py:538`) and written by nothing.
 
 ---
 
@@ -228,17 +242,17 @@ RF devices.
 
 | Device | Identifier tuple | Source |
 |---|---|---|
-| Location device | `(DOMAIN, entry.entry_id)` | `__init__.py:471-478` — **byte-identical to the v2 hub device identifier**, which is what lets an upgraded entry keep its root device row |
-| Receiver device | `(DOMAIN, f"{entry.entry_id}:receiver:{receiver_subentry_id}")` | `__init__.py:273-281`, built by `const.receiver_identity` (`const.py:145`); receiver-attached entities declare `(DOMAIN, coordinator.receiver_identity)` at `entity.py:517` |
+| Location device | `(DOMAIN, entry.entry_id)` | `__init__.py:473-480` — **byte-identical to the v2 hub device identifier**, which is what lets an upgraded entry keep its root device row |
+| Receiver device | `(DOMAIN, f"{entry.entry_id}:receiver:{receiver_subentry_id}")` | `__init__.py:274-282`, built by `const.receiver_identity` (`const.py:145`); receiver-attached entities declare `(DOMAIN, coordinator.receiver_identity)` at `entity.py:517` |
 | Merged (nested) RF device | `(DOMAIN, f"{entry.entry_id}:{device_key}")` | `entity.py:300` — **byte-identical to v2** |
-| Phantom `unknown` (legacy cleanup target only) | `(DOMAIN, f"{entry.entry_id}:{PHANTOM_DEVICE_KEY}")` | `migration.py:157` |
+| Phantom `unknown` (legacy cleanup target only) | `(DOMAIN, f"{entry.entry_id}:{PHANTOM_DEVICE_KEY}")` | `migration.py:161` |
 
 Links between them (`via_device_id`, **not** the `via_device` identifier tuple —
 that spelling is deprecated upstream and gone from `DeviceInfo`):
 
 - The **receiver device** hangs off the location device:
-  `via_device_id=location_device_id` (`__init__.py:280`), where the location device
-  is registered first (`__init__.py:471`) so the link always resolves on the first
+  `via_device_id=location_device_id` (`__init__.py:281`), where the location device
+  is registered first (`__init__.py:473`) so the link always resolves on the first
   pass.
 - The **merged RF device** hangs off the **location** device, never off a receiver:
   `via_device_id=dr.async_get_device_id_by_identifier(hass, (DOMAIN, location_entry_id), config_entry_id=location_entry_id)`
@@ -246,9 +260,9 @@ that spelling is deprecated upstream and gone from `DeviceInfo`):
   "via" pointing at one of them would claim the sensor sits behind that server
   alone.
 
-`PHANTOM_DEVICE_KEY == "unknown"` — **defined in `migration.py:79`, not `const.py`**
+`PHANTOM_DEVICE_KEY == "unknown"` — **defined in `migration.py:92`, not `const.py`**
 (intentionally not exported; the v2 and v3 models never create this device, and the
-idempotent cleanup at `migration.py:139-160` removes any pre-fix instance). The Core
+idempotent cleanup at `migration.py:143-164` removes any pre-fix instance). The Core
 build only needs this tuple to reproduce the same cleanup; it MUST NOT create a
 phantom device.
 
@@ -265,10 +279,10 @@ invariant, which the Core build MUST reproduce.
    keeps two locations that happen to hear the same `model`+`id` from colliding, and
    it is why the merged device identifier and the unioned device-field unique_id are
    byte-identical across the v2 → v3 break — the entry keeps its `entry_id` through
-   the conversion (`migration.py:538`).
+   the conversion (`migration.py:678`).
 2. **A receiver is identified by its config subentry's `subentry_id`**, never by
    the entry id. `coordinator.receiver_id = subentry.subentry_id`
-   (`coordinator/base.py:199`) and `__init__.py:248` are the only two sources.
+   (`coordinator/base.py:199`) and `__init__.py:249` are the only two sources.
    Simply swapping v2's `:hub:` literal for `:receiver:` would have left the
    template entry-scoped, and two receivers in one location would have minted
    identical control unique_ids.
@@ -297,8 +311,8 @@ Ownership assignments — both builds MUST match these exactly:
 
 | Registry object | `config_entry_id` | `config_subentry_id` | Source |
 |---|---|---|---|
-| Location device | the location entry | **`None`** — it describes the location, which outlives any one receiver | `__init__.py:471-478` |
-| Receiver device | the location entry | the receiver's `subentry_id` — which is what makes it disappear with the receiver | `__init__.py:273-281` |
+| Location device | the location entry | **`None`** — it describes the location, which outlives any one receiver | `__init__.py:473-480` |
+| Receiver device | the location entry | the receiver's `subentry_id` — which is what makes it disappear with the receiver | `__init__.py:274-282` |
 | Merged RF device | the location entry | **`None`** | `entity.py:300`, added with no subentry (`entity.py:981`) |
 | Unioned device-field entity | the location entry | **`None`** | `entity.py:744`, `entity.py:981` |
 | **Per-receiver link entity** (`rssi` / `snr` / `last_seen`) | the location entry | **`None`** — even though it is receiver-specific | `entity.py:53`, `entity.py:286` |
@@ -349,16 +363,16 @@ the helper rather than comparing against the literal:
 - `device_trigger.py:207-215` — decodes a device field only from a three-segment id
   whose middle segment is not reserved; four segments and reserved middles yield
   `(None, None)` rather than a bogus `device_key` of `receiver`.
-- `__init__.py:720-726` — the orphan-device scan refuses to un-adopt a reserved key
+- `__init__.py:722-728` — the orphan-device scan refuses to un-adopt a reserved key
   and recognises the receiver device by the marker.
 
 The same literal is also the receiver subentry's `subentry_type`
 (`const.py:119`, `SUBENTRY_TYPE_RECEIVER = RECEIVER_SEGMENT`), deliberately sharing
 one spelling because both answer the same question ("is this naming a receiver?").
 
-The retired v2 marker was `hub` (`migration.py:103`). It was never reserved in v2,
+The retired v2 marker was `hub` (`migration.py:116`). It was never reserved in v2,
 which is why the v3 control sweep declines to run on an entry that adopted a device
-keyed `hub` (`migration.py:466-474`). Nothing writes `:hub:` any more.
+keyed `hub` (`migration.py:528-536`). Nothing writes `:hub:` any more.
 
 ---
 

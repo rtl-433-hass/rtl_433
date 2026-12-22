@@ -44,6 +44,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import re
+from types import MappingProxyType
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -73,17 +74,22 @@ from custom_components.rtl_433.const import (
     DOMAIN,
     ENTRY_TYPE_DEVICE,
     ENTRY_TYPE_RECEIVER,
+    SUBENTRY_TYPE_RECEIVER,
     receiver_identity,
     sdr_store_key,
 )
 from custom_components.rtl_433.coordinator._sdr import _SdrStore
+from custom_components.rtl_433.library import _async_load_library, _merge_entry_library
 from custom_components.rtl_433.migration import (
     _LAST_SEEN_OBJECT_SUFFIX,
     LEGACY_CONF_OBSERVED_FIELDS,
+    _recover_unsaved_rekey,
     _rehome_device_objects,
     async_migrate_entry,
+    migrated_receiver_id,
 )
 from custom_components.rtl_433.receiver_settings import receiver_subentries
+from homeassistant.config_entries import ConfigSubentry
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import (
     device_registry as dr,
@@ -91,6 +97,7 @@ from homeassistant.helpers import (
     issue_registry as ir,
 )
 from homeassistant.util.file import WriteError
+from homeassistant.util.ulid import ulid_to_bytes_or_none
 
 from .conftest import (
     build_coordinator,
@@ -1071,3 +1078,369 @@ async def test_a_failed_settings_copy_leaves_the_entry_to_be_retried(
     assert len(receiver_subentries(entry)) == 1
     copied = hass_storage[sdr_store_key(first_receiver_id(entry))]["data"]
     assert copied == _SDR_SETTINGS
+
+
+# ===========================================================================
+# v2 -> v3: power lost before Home Assistant saved everything
+# ===========================================================================
+
+
+def _rows(hass, entry) -> dict[str, str]:
+    """Map every registry row of the entry, ``{entity_id: unique_id}``."""
+    return {
+        row.entity_id: row.unique_id
+        for row in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+    }
+
+
+def _expected_rows(entry, device_key, seeded) -> dict[str, str]:
+    """What the seeded v2 rows must look like once re-keyed."""
+    eid = entry.entry_id
+    receiver_id = migrated_receiver_id(eid)
+    expected = {}
+    for unique_id, entity_id in seeded.items():
+        _entry_id, middle, suffix = unique_id.split(":")
+        if middle == "hub":
+            unique_id = f"{receiver_identity(eid, receiver_id)}:{suffix}"
+        elif suffix in _LINK_SUFFIXES:
+            unique_id = f"{eid}:{device_key}:{receiver_id}:{suffix}"
+        expected[entity_id] = unique_id
+    return expected
+
+
+def _v3_entry(hass, *, device_key, receivers=None, mappings=None, fields=None):
+    """Build the entry the upgrade saves: version 3, one derived receiver id."""
+    entry = _v2_entry(hass, device_key=device_key)
+    data = {
+        CONF_USER_MAPPINGS: mappings or {},
+        CONF_DEVICES: {
+            device_key: {
+                CONF_MODEL: "Acurite-Tower",
+                DEVICE_FIELDS: fields or ["battery_ok", "rssi", "snr", "temperature_C"],
+            }
+        },
+    }
+    connection = {CONF_HOST: "rtl433.local", CONF_PORT: 8433, CONF_PATH: "/ws"}
+    ids = receivers or [migrated_receiver_id(entry.entry_id)]
+    for number, subentry_id in enumerate(ids):
+        hass.config_entries.async_add_subentry(
+            entry,
+            ConfigSubentry(
+                subentry_id=subentry_id,
+                subentry_type=SUBENTRY_TYPE_RECEIVER,
+                title=f"Receiver {number}",
+                unique_id=f"hub:{number}",
+                data=MappingProxyType(connection),
+            ),
+        )
+    hass.config_entries.async_update_entry(
+        entry, data=data, unique_id=None, version=3, minor_version=1
+    )
+    return entry
+
+
+async def test_setup_rekeys_when_only_the_entry_was_saved(hass):
+    """Entry at v3, registry still v2: every row keeps its entity_id, none is added.
+
+    This is the likelier half of the race, because config entries are saved after
+    a second and registries after ten or more.
+    """
+    device_key = "Acurite-Tower-1234"
+    entry = _v3_entry(hass, device_key=device_key)
+    seeded = _seed_v2_registry(hass, entry, device_key)
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    rows = _rows(hass, entry)
+    expected = _expected_rows(entry, device_key, seeded)
+    assert {entity_id: rows.get(entity_id) for entity_id in expected} == expected
+    # Nothing was created beside an original: one row per platform and suffix.
+    for domain, suffix in (
+        *(("sensor", suffix) for suffix in _LINK_SUFFIXES),
+        ("binary_sensor", "connectivity"),
+        ("number", "center_frequency"),
+        ("sensor", "noise_level"),
+    ):
+        found = [
+            entity_id
+            for entity_id, unique_id in rows.items()
+            if entity_id.startswith(f"{domain}.") and unique_id.endswith(f":{suffix}")
+        ]
+        assert len(found) == 1, (domain, suffix)
+
+
+async def test_migration_reuses_the_receiver_id_when_only_the_registry_was_saved(hass):
+    """Registry at v3, entry still v2: the second run names the same receiver."""
+    device_key = "Acurite-Tower-1234"
+    entry = _v2_entry(hass, device_key=device_key)
+    seeded = _seed_v2_registry(hass, entry, device_key)
+    assert await async_migrate_entry(hass, entry) is True
+    saved = _rows(hass, entry)
+
+    # The restart loads the v2 entry again beside the re-keyed registry.
+    hass.config_entries._entries.pop(entry.entry_id)
+    entry = _v2_entry(hass, entry_id=entry.entry_id, device_key=device_key)
+    assert await async_migrate_entry(hass, entry) is True
+
+    assert first_receiver_id(entry) == migrated_receiver_id(entry.entry_id)
+    assert _rows(hass, entry) == saved == _expected_rows(entry, device_key, seeded)
+
+
+def test_the_migrated_receiver_id_is_fixed_and_looks_like_a_ulid():
+    """Changing the derivation would orphan rows, so the value itself is pinned."""
+    assert migrated_receiver_id("01HX0000000000000000000000") == (
+        "7C2TYZF4HH3QSJM40ZMH1J7FJG"
+    )
+    assert migrated_receiver_id("a") != migrated_receiver_id("b")
+    assert ulid_to_bytes_or_none(migrated_receiver_id("a")) is not None
+
+
+@pytest.mark.parametrize(
+    "receivers",
+    [
+        pytest.param(["01NEW"], id="created new, or the original was removed"),
+        pytest.param(["@migrated", "01ADDED"], id="a receiver was added"),
+        pytest.param(["01ADDED", "@migrated"], id="listed in the other order"),
+    ],
+)
+async def test_setup_leaves_other_locations_alone(hass, receivers):
+    """The recovery runs only where every v2 row has one unambiguous owner."""
+    device_key = "Acurite-Tower-1234"
+    entry_id = "01HX0000000000000000000000"
+    with patch(
+        "pytest_homeassistant_custom_component.common.ulid_util.ulid_now",
+        return_value=entry_id,
+    ):
+        entry = _v3_entry(
+            hass,
+            device_key=device_key,
+            receivers=[
+                migrated_receiver_id(entry_id) if item == "@migrated" else item
+                for item in receivers
+            ],
+        )
+    assert entry.entry_id == entry_id
+    seeded = _seed_v2_registry(hass, entry, device_key)
+
+    registry = (await _async_load_library(hass))[0]
+    _recover_unsaved_rekey(entry, er.async_get(hass), registry)
+
+    assert _rows(hass, entry) == {eid: uid for uid, eid in seeded.items()}
+
+
+async def test_setup_does_not_mistake_a_device_keyed_hub_for_controls(hass, caplog):
+    """Same guard as the migration's, without repeating its warning every start."""
+    entry = _v3_entry(hass, device_key="hub")
+    row = er.async_get(hass).async_get_or_create(
+        "sensor", DOMAIN, f"{entry.entry_id}:hub:T", config_entry=entry
+    )
+
+    registry = (await _async_load_library(hass))[0]
+    _recover_unsaved_rekey(entry, er.async_get(hass), registry)
+
+    assert _rows(hass, entry) == {row.entity_id: row.unique_id}
+    assert "Not re-keying" not in caplog.text
+
+
+@pytest.mark.parametrize("original_first", [True, False])
+async def test_a_duplicate_never_costs_the_row_holding_the_history(
+    hass, caplog, freezer, original_first
+):
+    """With both a v2 row and its v3 twin, the older one ends up in use.
+
+    Neither is deleted, and running the sweep again changes nothing.
+    """
+    device_key = "Acurite-Tower-1234"
+    entry = _v3_entry(hass, device_key=device_key)
+    eid, rid = entry.entry_id, migrated_receiver_id(entry.entry_id)
+    ent_reg = er.async_get(hass)
+    v2_ids = [f"{eid}:hub:connectivity", f"{eid}:{device_key}:rssi"]
+    v3_ids = [f"{eid}:receiver:{rid}:connectivity", f"{eid}:{device_key}:{rid}:rssi"]
+    domains = ["binary_sensor", "sensor"]
+    first, second = (v2_ids, v3_ids) if original_first else (v3_ids, v2_ids)
+    originals, duplicates = [], []
+    for unique_ids, rows in ((first, originals), (second, duplicates)):
+        for domain, unique_id in zip(domains, unique_ids, strict=True):
+            row = ent_reg.async_get_or_create(
+                domain, DOMAIN, unique_id, config_entry=entry
+            )
+            rows.append(row.entity_id)
+        freezer.tick(60)
+
+    registry = (await _async_load_library(hass))[0]
+    for _run in range(2):
+        _recover_unsaved_rekey(entry, ent_reg, registry)
+        assert _rows(hass, entry) == {
+            **dict(zip(originals, v3_ids, strict=True)),
+            **dict(zip(duplicates, v2_ids, strict=True)),
+        }
+    warnings = [
+        f"{old} and {new} are the same entity. {old} is older and stays in use; "
+        f"{new} is no longer updated and can be deleted"
+        for old, new in zip(originals, duplicates, strict=True)
+    ]
+    logged = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+    assert [m for m in logged if "same entity" in m] == (
+        warnings if original_first else []
+    )
+
+
+async def test_setup_rekeys_a_remapped_field_past_rows_it_must_skip(hass):
+    """Setup resolves suffixes with this location's own mappings.
+
+    The rows it has no business with are registered first, so a sweep that
+    stopped at one of them would never reach the last.
+    """
+    device_key = "Acurite-Tower-1234"
+    entry = _v3_entry(
+        hass, device_key=device_key, mappings={"rssi": _mapping("signal")}
+    )
+    eid, rid = entry.entry_id, migrated_receiver_id(entry.entry_id)
+    ent_reg = er.async_get(hass)
+    link = f"{eid}:{device_key}:signal"
+    skipped = ["not-one-of-ours", f"{eid}:receiver:{rid}:noise_level"]
+    rows = {
+        unique_id: ent_reg.async_get_or_create(
+            "sensor", DOMAIN, unique_id, config_entry=entry
+        ).entity_id
+        for unique_id in (*skipped, link)
+    }
+
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    after = _rows(hass, entry)
+    assert after[rows[link]] == f"{eid}:{device_key}:{rid}:signal"
+    assert [after[rows[unique_id]] for unique_id in skipped] == skipped
+
+
+async def test_recovery_copes_with_a_location_that_never_had_a_device(hass):
+    """The devices map is absent until the first device is added."""
+    entry = _v3_entry(hass, device_key="Acurite-Tower-1234")
+    hass.config_entries.async_update_entry(entry, data={})
+    eid, rid = entry.entry_id, migrated_receiver_id(entry.entry_id)
+    row = er.async_get(hass).async_get_or_create(
+        "binary_sensor", DOMAIN, f"{eid}:hub:connectivity", config_entry=entry
+    )
+
+    registry = (await _async_load_library(hass))[0]
+    _recover_unsaved_rekey(entry, er.async_get(hass), registry)
+
+    assert _rows(hass, entry) == {row.entity_id: f"{eid}:receiver:{rid}:connectivity"}
+
+
+async def test_duplicates_of_the_same_age_are_left_alone(hass, caplog, freezer):
+    """Without an older row there is no telling which one holds the history."""
+    device_key = "Acurite-Tower-1234"
+    entry = _v3_entry(hass, device_key=device_key)
+    eid, rid = entry.entry_id, migrated_receiver_id(entry.entry_id)
+    ent_reg = er.async_get(hass)
+    for unique_id in (f"{eid}:{device_key}:rssi", f"{eid}:{device_key}:{rid}:rssi"):
+        ent_reg.async_get_or_create("sensor", DOMAIN, unique_id, config_entry=entry)
+    before = _rows(hass, entry)
+
+    registry = (await _async_load_library(hass))[0]
+    _recover_unsaved_rekey(entry, ent_reg, registry)
+
+    assert _rows(hass, entry) == before
+    assert "same entity" not in caplog.text
+
+
+# ===========================================================================
+# v2 -> v3: which rows are link fields when the user has remapped suffixes
+# ===========================================================================
+
+
+def _mapping(suffix, platform="sensor"):
+    """Return a user mapping that differs from the shipped one by its suffix."""
+    return {"platform": platform, "object_suffix": suffix}
+
+
+@pytest.mark.parametrize(
+    ("mappings", "fields", "domain", "suffix", "at_v2", "at_v3"),
+    [
+        pytest.param(
+            {"rssi": _mapping("signal")}, ["rssi"], "sensor", "signal", True, True,
+            id="rssi moved to another suffix",
+        ),
+        pytest.param(
+            {"models": {"Acurite-Tower": {"snr": _mapping("ratio")}}},
+            ["snr"], "sensor", "ratio", True, True,
+            id="snr moved for this model only",
+        ),
+        pytest.param(
+            {"models": {"Other-Model": {"snr": _mapping("ratio")}}},
+            ["snr"], "sensor", "ratio", False, False,
+            id="snr moved for another model",
+        ),
+        pytest.param(
+            {"rssi": _mapping("signal")}, ["rssi"], "sensor", "rssi", False, False,
+            id="a row left from before the mapping",
+        ),
+        pytest.param(
+            {"wind_avg_km_h": _mapping("rssi")},
+            ["wind_avg_km_h"], "sensor", "rssi", False, False,
+            id="another field on the suffix rssi",
+        ),
+        pytest.param(
+            {"depth_cm": _mapping("rssi")},
+            ["rssi", "depth_cm"], "sensor", "rssi", False, False,
+            id="both, and the other field was built first",
+        ),
+        pytest.param(
+            {"wind_avg_km_h": _mapping("rssi")},
+            ["wind_avg_km_h", "rssi"], "sensor", "rssi", True, False,
+            id="both, and rssi was built first",
+        ),
+        pytest.param(
+            {"wind_avg_km_h": _mapping("last_seen")},
+            ["wind_avg_km_h"], "sensor", "last_seen", False, False,
+            id="another field on the suffix last_seen",
+        ),
+        pytest.param(
+            {"alarm": _mapping("rssi", "binary_sensor")},
+            ["alarm", "rssi"], "binary_sensor", "rssi", False, False,
+            id="the same suffix on another platform",
+        ),
+        pytest.param(
+            {"alarm": _mapping("rssi", "binary_sensor")},
+            ["alarm", "rssi"], "sensor", "rssi", True, True,
+            id="rssi beside that",
+        ),
+        pytest.param({}, ["a_field_nobody_mapped", "rssi"], "sensor", "rssi",
+            True, True,
+            id="rssi after a field with no mapping",
+        ),
+        pytest.param({}, ["temperature_C"], "sensor", "rssi", True, True,
+            id="rssi not in the stored fields",
+        ),
+    ],
+)  # fmt: skip
+async def test_link_rows_are_recognized_by_field_not_suffix(
+    hass, mappings, fields, domain, suffix, at_v2, at_v3
+):
+    """The re-key resolves each suffix the way the platforms build entities.
+
+    ``at_v2`` / ``at_v3`` say whether the row is re-keyed by the migration and by
+    the recovery on setup. They differ only when both kinds of field share the
+    suffix, because at v3 the row may be the other field's own.
+    """
+    device_key = "Acurite-Tower-1234"
+    entry = _v3_entry(hass, device_key=device_key, mappings=mappings, fields=fields)
+    unique_id = f"{entry.entry_id}:{device_key}:{suffix}"
+    receiver_id = migrated_receiver_id(entry.entry_id)
+    rekeyed = f"{entry.entry_id}:{device_key}:{receiver_id}:{suffix}"
+    ent_reg = er.async_get(hass)
+    row = ent_reg.async_get_or_create(domain, DOMAIN, unique_id, config_entry=entry)
+
+    shipped = await _async_load_library(hass)
+    registry = _merge_entry_library(hass, entry, *shipped)[0]
+    _recover_unsaved_rekey(entry, ent_reg, registry)
+    assert _rows(hass, entry) == {row.entity_id: rekeyed if at_v3 else unique_id}
+
+    ent_reg.async_remove(row.entity_id)
+    row = ent_reg.async_get_or_create(domain, DOMAIN, unique_id, config_entry=entry)
+    hass.config_entries.async_update_entry(entry, version=2, minor_version=8)
+    assert await async_migrate_entry(hass, entry) is True
+    assert _rows(hass, entry) == {row.entity_id: rekeyed if at_v2 else unique_id}
