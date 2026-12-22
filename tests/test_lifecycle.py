@@ -1514,6 +1514,43 @@ async def test_event_fires_value_as_type_and_auto_populates(
     assert persisted["button"] == ["A", "B"]
 
 
+async def test_event_first_press_of_new_field_fires(hass, receiver_entry_builder):
+    """The first press of a never-before-seen event field fires, not just adds it.
+
+    The device has already been heard this session, so the press is what creates
+    the entity; without this the user's first press is silently lost and the
+    entity reads "unknown" until they press again.
+    """
+    device_key = "Acurite-606TX-42"
+    receiver = await _setup_receiver(
+        hass,
+        receiver_entry_builder,
+        devices={
+            device_key: {CONF_MODEL: "Acurite-606TX", DEVICE_FIELDS: ["temperature_C"]}
+        },
+    )
+    coordinator = _coordinator(hass, receiver)
+    ent_reg = er.async_get(hass)
+    unique_id = f"{receiver.entry_id}:{device_key}:button"
+
+    # An ordinary frame first: a field in the session's first frame takes a
+    # different path (entities are built before the frame is dispatched).
+    _feed(
+        coordinator,
+        {"model": "Acurite-606TX", "id": 42, "temperature_C": 20.5},
+    )
+    await hass.async_block_till_done()
+    assert ent_reg.async_get_entity_id("event", DOMAIN, unique_id) is None
+
+    _feed(coordinator, {"model": "Acurite-606TX", "id": 42, "button": "A"})
+    await hass.async_block_till_done()
+    button_eid = ent_reg.async_get_entity_id("event", DOMAIN, unique_id)
+    assert button_eid is not None
+
+    state = hass.states.get(button_eid)
+    assert state.attributes["event_type"] == "A"
+
+
 async def test_event_single_value_momentary_fires_each_transmission(
     hass, receiver_entry_builder
 ):
