@@ -18,6 +18,7 @@ unavailable while the receiver is down and come back when it reconnects.
 from __future__ import annotations
 
 from datetime import timedelta
+import inspect
 import logging
 from unittest.mock import AsyncMock, patch
 
@@ -84,15 +85,34 @@ async def coordinator(hass, receiver_entry_builder):
     entry = receiver_entry_builder(availability_timeout=600)
     entry.add_to_hass(hass)
     coord = Rtl433Coordinator(hass, entry, host="rtl433.local")
+    assert coord.hass is hass
     coord._started = True
     _connect(coord)
     return coord
 
 
 def _connect(coordinator: Rtl433Coordinator) -> None:
-    """Drive the client's connect edge through the real callback."""
+    """Drive the client's connect edge through the real callback.
+
+    The edge also starts SDR adoption in the background, which these tests do not
+    want, so the task is captured and its target checked instead. The coroutine
+    is closed as it is captured, whatever happens next: one left un-awaited by a
+    failure is raised again while pytest shuts down, and mutmut then records the
+    mutant as "suspicious" (counted as a survivor) instead of killed.
+    """
+
+    def _discard(*args, **_kwargs) -> None:
+        for arg in args:
+            if inspect.iscoroutine(arg):
+                arg.close()
+
     coordinator._client.connected = True
-    coordinator._emit_receiver_update()
+    with patch.object(
+        type(coordinator.entry), "async_create_background_task", side_effect=_discard
+    ) as create_task:
+        coordinator._emit_receiver_update()
+    for created in create_task.call_args_list:
+        assert created.args[0] is coordinator.hass
 
 
 def _drop(coordinator: Rtl433Coordinator) -> None:
