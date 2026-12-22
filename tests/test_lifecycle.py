@@ -3336,3 +3336,29 @@ async def test_restored_sensor_after_a_restart(
     await hass.async_block_till_done()
 
     assert hass.states.get(_RESTORE_EID).state == shown
+
+
+async def test_silent_contact_goes_unavailable_without_a_message_since_startup(
+    hass, receiver_entry_builder
+):
+    """The silence check rewrites entities even with no cached message to resend."""
+    eid = "binary_sensor.acurite_606tx_42_opening"
+    mock_restore_cache_with_extra_data(hass, [(State(eid, "off"), {"is_on": False})])
+    receiver = await _setup_receiver(
+        hass,
+        receiver_entry_builder,
+        devices={
+            _RESTORE_KEY: {
+                CONF_MODEL: "Acurite-606TX",
+                DEVICE_FIELDS: ["closed"],
+                DEVICE_TIMEOUT_OVERRIDE: 600,
+            }
+        },
+    )
+    assert hass.states.get(eid).state == "off"
+
+    with freeze_time(dt_util.utcnow() + timedelta(seconds=601)):
+        await _coordinator(hass, receiver)._async_watchdog(dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    assert hass.states.get(eid).state == "unavailable"
