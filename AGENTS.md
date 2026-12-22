@@ -610,6 +610,11 @@ UI-pickable **device triggers**. Contracts that must survive refactors:
   unload edge). An `old_state` of `unknown` is allowed: the very
   first press rises from the never-fired `unknown` state and must fire.
 
+  That includes a press whose field is new to the device, and so creates the
+  entity: `_handle_new_fields` hands the creating frame to
+  `Rtl433Event.note_creating_frame`, which fires it one loop iteration after the
+  entity is added, so the `unknown` state is written first. Replays are not kept.
+
 ## WebSocket frames & receiver observability
 
 Durable contracts for how streamed frames become device/receiver updates and drive the
