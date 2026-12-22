@@ -3505,3 +3505,78 @@ async def test_silence_check_resends_the_cached_message_or_an_empty_one(
     assert [(event.fields, event.is_repaint) for event in sent] == [
         ({"temperature_C": 20.5}, True)
     ]
+
+
+async def test_each_receiver_keeps_its_own_session(hass, receiver_entry_builder):
+    """What one receiver heard says nothing about another's devices."""
+    devices = {
+        _RESTORE_KEY: {CONF_MODEL: "Acurite-606TX", DEVICE_FIELDS: ["temperature_C"]}
+    }
+    first = await _setup_receiver(
+        hass, receiver_entry_builder, devices=devices, host="one.local"
+    )
+    second = await _setup_receiver(
+        hass, receiver_entry_builder, devices=devices, host="two.local"
+    )
+    _feed(
+        _coordinator(hass, first),
+        {"model": "Acurite-606TX", "id": 42, "temperature_C": 20.5},
+    )
+
+    assert _coordinator(hass, first).session.heard == {_RESTORE_KEY: {"T"}}
+    assert _coordinator(hass, second).session.heard == {}
+
+
+async def _button_entity(hass, receiver_entry_builder):
+    """Return the loaded event entity of a button that was never pressed."""
+    await _setup_receiver(
+        hass,
+        receiver_entry_builder,
+        devices={
+            _RESTORE_KEY: {CONF_MODEL: "Acurite-606TX", DEVICE_FIELDS: ["button"]}
+        },
+    )
+    return hass.data["entity_components"]["event"].get_entity(
+        "event.acurite_606tx_42_button"
+    )
+
+
+@pytest.mark.parametrize(
+    ("flags", "kept"),
+    [({}, True), ({"is_replay": True}, False), ({"is_repaint": True}, False)],
+)
+async def test_only_a_live_press_is_kept_to_fire(
+    hass, receiver_entry_builder, flags, kept
+):
+    """A replay or an availability refresh is not a press."""
+    button = await _button_entity(hass, receiver_entry_builder)
+    press = NormalizedEvent(
+        device_key=_RESTORE_KEY,
+        model="Acurite-606TX",
+        fields={"button": "A"},
+        **flags,
+    )
+
+    button.note_creating_frame(press)
+
+    assert button._creating_frame is (press if kept else None)
+
+
+async def test_a_kept_press_is_dropped_when_the_entity_is_removed(
+    hass, receiver_entry_builder
+):
+    """Removing the entity cancels the pending press instead of firing it."""
+    button = await _button_entity(hass, receiver_entry_builder)
+    button.note_creating_frame(
+        NormalizedEvent(
+            device_key=_RESTORE_KEY, model="Acurite-606TX", fields={"button": "A"}
+        )
+    )
+
+    with patch.object(button, "_handle_dispatch") as fired:
+        await button.async_added_to_hass()
+        assert button._creating_frame is None
+        await button.async_remove()
+        await hass.async_block_till_done()
+
+    fired.assert_not_called()
