@@ -855,8 +855,12 @@ because these are the contracts the integration relies on:
     cancels the pending one.
 
   The backlog usually lands before the platforms are set up, so
-  `async_added_to_hass` weighs the coordinator's cached replayed frame against
-  the restored value; `__init__` seeds from a *live* cached frame only.
+  `async_added_to_hass` weighs the cached frames against the restored value
+  (`_newest_cached_frame`); `__init__` seeds from its own receiver's *live* cached
+  frame only. A unioned field weighs the cached frame of **every** receiver in
+  the location, live ones included, and takes the newest: a door that opened
+  during the restart may have been received by only one of them. A link field
+  weighs its own receiver's alone.
   Detect-only `clear_delay` binary sensors refuse replays outright
   (`_accepts_replay`); `Rtl433Event` and the Last seen sensor replace
   `_handle_dispatch` and never adopt one. A watchdog `is_repaint`

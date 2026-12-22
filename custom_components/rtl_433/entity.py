@@ -73,6 +73,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 import dataclasses
 from datetime import datetime
+from operator import attrgetter
 from typing import TYPE_CHECKING, Any
 
 from pyrtl_433.library import FieldDescriptor, Registry, lookup
@@ -413,12 +414,12 @@ class Rtl433Entity(RestoreEntity):
         await self._async_restore_state()
 
         # The server's reconnect backlog usually arrives before the platforms
-        # are set up, so the coordinator's cached frame for this device may be a
+        # are set up, so a receiver's cached frame for this device may be a
         # replay that is newer than the value just restored -- a door that
         # opened while Home Assistant was restarting. Adopt it now; Home
         # Assistant writes the first state right after this method returns.
-        cached = self._coordinator.devices.get(self._device_key)
-        if cached is not None and cached.is_replay and self._replay_is_newer(cached):
+        cached = self._newest_cached_frame()
+        if cached is not None:
             self._adopt_frame(cached)
 
         # A unioned sensor field listens to the location aggregator's deduped,
@@ -546,6 +547,33 @@ class Rtl433Entity(RestoreEntity):
         if event.event_time is None:
             return False
         return self._value_time is None or event.event_time >= self._value_time
+
+    def _newest_cached_frame(self) -> NormalizedEvent | None:
+        """Return the newest cached frame that should replace the held value.
+
+        A unioned field weighs what every receiver in the location cached, since
+        a change that happened during the restart may have reached only one of
+        them. A per-receiver link field looks at its own receiver alone.
+
+        A live frame counts as well as a replayed one: :meth:`_seed_from_coordinator`
+        read only this entity's own receiver, and another receiver's live frame
+        has no later chance to reach an entity that did not exist yet.
+
+        The entity's own receiver comes first, so it wins when two receivers
+        stamped their frames alike.
+        """
+        coordinators = [self._coordinator]
+        if not self._is_link_field:
+            coordinators.extend(
+                receiver_coordinators(self.hass, self._coordinator.entry).values()
+            )
+        newer = [
+            cached
+            for coordinator in coordinators
+            if (cached := coordinator.devices.get(self._device_key)) is not None
+            and self._replay_is_newer(cached)
+        ]
+        return max(newer, key=attrgetter("event_time"), default=None)
 
     def _adopt_frame(self, event: NormalizedEvent) -> None:
         """Apply the frame's value for this field and remember when it was sent."""

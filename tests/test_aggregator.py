@@ -45,11 +45,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from itertools import groupby
 import logging
+from unittest.mock import patch
 
 from freezegun import freeze_time
 from pyrtl_433.normalizer import NormalizedEvent
 import pytest
-from pytest_homeassistant_custom_component.common import async_fire_time_changed
+from pytest_homeassistant_custom_component.common import (
+    async_fire_time_changed,
+    mock_restore_cache_with_extra_data,
+)
 
 from custom_components.rtl_433.adoption import (
     async_adopt_devices,
@@ -78,10 +82,14 @@ from custom_components.rtl_433.const import (
     signal_location_device_update,
     signal_pending_update,
 )
-from custom_components.rtl_433.coordinator import MAX_PENDING_CANDIDATES
+from custom_components.rtl_433.coordinator import (
+    MAX_PENDING_CANDIDATES,
+    Rtl433Coordinator,
+)
 from custom_components.rtl_433.entity import REPLAY_WRITE_DELAY
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY
 from homeassistant.const import EVENT_STATE_CHANGED
+from homeassistant.core import State
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
@@ -2229,3 +2237,132 @@ async def test_ignoring_a_key_that_is_also_adopted_takes_effect_without_a_reload
     for coordinator in (attic, garage):
         assert _DEVICE_KEY in coordinator.ignored
         assert _DEVICE_KEY not in coordinator.adopted
+
+
+# --------------------------------------------------------------------------- #
+# What a merged entity shows first after a restart.                           #
+# --------------------------------------------------------------------------- #
+
+
+_DOOR = "Generic-Door-7"
+
+
+def _door(stamp, **fields) -> dict:
+    """Build one raw door frame sent ``stamp`` seconds from :data:`_NOW`."""
+    return {"time": _at(stamp), "model": "Generic-Door", "id": 7, **fields}
+
+
+async def _restart_with(hass, *, restored, attic=(), garage=()):
+    """Restart a two-receiver location; each receiver replays the given frames.
+
+    ``restored`` is the ``(state, stamp)`` the door held at shutdown. The frames
+    arrive while the receivers connect, which is before any entity exists.
+    """
+    location = build_receiver_entry(
+        devices={
+            _DOOR: {CONF_MODEL: "Generic-Door", DEVICE_FIELDS: ["opened", "rssi"]},
+        },
+        receivers=[
+            build_receiver_subentry(host="attic.local"),
+            build_receiver_subentry(host="garage.local"),
+        ],
+    )
+    location.add_to_hass(hass)
+    row = er.async_get(hass).async_get_or_create(
+        "binary_sensor", DOMAIN, f"{location.entry_id}:{_DOOR}:opened"
+    )
+    # Signal levels are disabled by default; an existing row keeps them enabled.
+    for index in (0, 1):
+        er.async_get(hass).async_get_or_create(
+            "sensor",
+            DOMAIN,
+            f"{location.entry_id}:{_DOOR}:{receiver_id(location, index)}:rssi",
+        )
+    state, stamp = restored
+    held_since = datetime.fromisoformat(_NOW) + timedelta(seconds=stamp)
+    mock_restore_cache_with_extra_data(
+        hass,
+        (
+            (
+                State(row.entity_id, state),
+                {"is_on": state == "on", "event_time": held_since.isoformat()},
+            ),
+        ),
+    )
+    started = Rtl433Coordinator.async_start
+
+    async def start(self) -> None:
+        await started(self)
+        for frame in attic if self.host == "attic.local" else garage:
+            _feed(self, frame)
+
+    with freeze_time(_NOW), patch.object(Rtl433Coordinator, "async_start", start):
+        assert await hass.config_entries.async_setup(location.entry_id)
+        await hass.async_block_till_done()
+    return location, hass.states.get(row.entity_id).state
+
+
+@pytest.mark.parametrize(
+    ("attic", "garage", "shown"),
+    [
+        pytest.param(
+            [], [_door(-60, opened=1)], "on", id="only the garage received it"
+        ),
+        pytest.param([_door(-60, opened=1)], [], "on", id="only the attic received it"),
+        pytest.param(
+            [_door(-90, opened=1)],
+            [_door(-60, opened=0)],
+            "off",
+            id="the garage's is newer",
+        ),
+        pytest.param(
+            [_door(-60, opened=1)],
+            [_door(-90, opened=0)],
+            "on",
+            id="the attic's is newer",
+        ),
+        pytest.param(
+            [_door(-120, opened=0)],
+            [_door(-300, opened=1)],
+            "off",
+            id="nothing newer than restored",
+        ),
+        pytest.param([], [_door(0, opened=1)], "on", id="the garage's frame is live"),
+        pytest.param(
+            [_door(-60, opened=1)],
+            [_door(-50, battery_ok=1)],
+            "on",
+            id="the newest frame lacks this field",
+        ),
+    ],
+)
+async def test_a_restart_shows_the_newest_frame_from_any_receiver(
+    hass, attic, garage, shown
+):
+    """A door only the second receiver saw open during a restart reads open."""
+    _location, state = await _restart_with(
+        hass, restored=("off", -120), attic=attic, garage=garage
+    )
+    assert state == shown
+
+
+async def test_a_link_field_starts_from_its_own_receiver_only(hass):
+    """The garage's signal level says nothing about the attic's reception."""
+    location, _state = await _restart_with(
+        hass,
+        restored=("off", -120),
+        attic=[_door(-60, opened=0, rssi=-50.0)],
+        garage=[_door(-30, opened=0, rssi=-90.0)],
+    )
+    ent_reg = er.async_get(hass)
+    levels = [
+        hass.states.get(
+            ent_reg.async_get_entity_id(
+                "sensor",
+                DOMAIN,
+                f"{location.entry_id}:{_DOOR}:{receiver_id(location, index)}:rssi",
+            )
+        ).state
+        for index in (0, 1)
+    ]
+    assert levels == ["-50.0", "-90.0"]
