@@ -8,7 +8,7 @@ test_lifecycle.py (receiver_entry_builder fixture, _no_socket stub, etc.).
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
@@ -17,6 +17,7 @@ from custom_components.rtl_433 import (
     _async_update_listener,
     async_migrate_entry,
     async_remove_config_entry_device,
+    async_unload_entry,
 )
 from custom_components.rtl_433.const import (
     CALIBRATION_COMMODITY,
@@ -994,6 +995,26 @@ async def test_unload_entry_returns_true(hass, receiver_entry_builder):
     result = await hass.config_entries.async_unload(receiver.entry_id)
     await hass.async_block_till_done()
     assert result is True
+
+
+async def test_unload_entry_unloads_this_entrys_platforms():
+    """The platforms unloaded are this entry's, and their result is returned.
+
+    Calls the function directly with a stub ``hass`` so that a wrong entry fails
+    on the assertion below. Through Home Assistant it raises with a coroutine
+    still un-awaited, which pytest raises again while shutting down, and mutmut
+    then records "suspicious" (counted as a survivor) instead of a kill.
+    """
+    entry = _make_entry()
+    unload_platforms = AsyncMock(return_value=True)
+    stub_hass = SimpleNamespace(
+        data={}, config_entries=SimpleNamespace(async_unload_platforms=unload_platforms)
+    )
+
+    with patch("custom_components.rtl_433.repairs.async_clear_receiver_unreachable"):
+        assert await async_unload_entry(stub_hass, entry) is True
+
+    unload_platforms.assert_awaited_once_with(entry, PLATFORMS)
 
 
 async def test_unload_entry_clears_reachability_repair(hass, receiver_entry_builder):
