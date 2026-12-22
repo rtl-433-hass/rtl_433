@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.23.1](https://github.com/rtl-433-hass/rtl_433/compare/v0.23.0...v0.23.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* fire the first press of a new event field ([#397](https://github.com/rtl-433-hass/rtl_433/issues/397)) ([d2626d2](https://github.com/rtl-433-hass/rtl_433/commit/d2626d26a4866de114918594832bd27394c939cf))
+
+
+### Documentation
+
+* diagram how messages become entity updates ([#396](https://github.com/rtl-433-hass/rtl_433/issues/396)) ([1e72ccf](https://github.com/rtl-433-hass/rtl_433/commit/1e72ccfacd5c74aa358f6d862569ff344c3a971e))
+* drop the Home Assistant core upstreaming plan ([#394](https://github.com/rtl-433-hass/rtl_433/issues/394)) ([e771ee4](https://github.com/rtl-433-hass/rtl_433/commit/e771ee4c3485a9a1a825f78487e3385fa1196130))
+
 ## [0.23.0](https://github.com/rtl-433-hass/rtl_433/compare/v0.22.0...v0.23.0) (2026-11-17)
 
 
