@@ -502,6 +502,14 @@ class Rtl433Entity(RestoreEntity):
         """Whether a replayed frame may set this entity's value."""
         return True
 
+    def note_creating_frame(self, event: NormalizedEvent) -> None:
+        """Hear about the frame whose new field created this entity.
+
+        Called before the entity is added. A no-op here: measurement entities
+        already seed their value from the coordinator's cached frame, which is
+        this one. The event platform overrides it, because a press has to fire.
+        """
+
 
 class Rtl433ReceiverEntity(Entity):
     """Base for statically-registered entities on the receiver device itself.
@@ -851,6 +859,10 @@ async def async_setup_receiver_platform(
             new_entities = _build(device_key, model, incoming)
             if not new_entities:
                 return
+            # The dispatcher iterates over a copy of its listeners, so an entity
+            # created here never receives the frame that created it.
+            for entity in new_entities:
+                entity.note_creating_frame(event)
             async_add_entities(new_entities)
             # New entities for this platform means at least one previously unseen
             # mapped field; persist the mapped subset (``async_upsert_device``

@@ -10,7 +10,7 @@ repos:
     # Keep in sync with the ruff== pin in requirements_dev.txt so the Ruff and
     # pre-commit CI jobs cannot disagree. Renovate's "dev dependencies" group
     # covers both, so they arrive in the same PR.
-    rev: v0.17.6
+    rev: v0.17.7
     hooks:
       # Linter (with autofix)
       - id: ruff-check
@@ -32,6 +32,9 @@ repos:
     rev: v6.0.0
     hooks:
       - id: check-yaml
+        # mkdocs.yml names its mermaid formatter with a !!python/name tag, which
+        # the safe loader rejects. --unsafe checks syntax only.
+        args: [--unsafe]
       - id: check-json
       - id: check-toml
       - id: check-added-large-files

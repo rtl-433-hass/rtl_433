@@ -36,14 +36,7 @@ Requires the DejaVu Sans Mono Bold font
 
 ## How Home Assistant serves the icon
 
-1. **In-repo brand images (HA 2026.3.0+)** — the primary mechanism used here.
-   Home Assistant loads `custom_components/rtl_433/brand/{icon,logo}.png`
-   (and `@2x`) directly and they take priority over the brands CDN, with no
-   extra configuration (see the
-   [Brands Proxy API announcement](https://developers.home-assistant.io/blog/2026/02/24/brands-proxy-api)).
-2. **`home-assistant/brands` submission** (covers HA < 2026.3): open a PR adding
-   the same four files under `custom_integrations/rtl_433/`. Older Home
-   Assistant fetches integration icons from `https://brands.home-assistant.io/`.
-
-On Home Assistant versions older than 2026.3 without a brands submission, a
-generic placeholder icon is shown — this does not affect functionality.
+Home Assistant loads `custom_components/rtl_433/brand/{icon,logo}.png` (and `@2x`)
+directly, and they take priority over the brands CDN, with no extra configuration
+(see the
+[Brands Proxy API announcement](https://developers.home-assistant.io/blog/2026/02/24/brands-proxy-api)).

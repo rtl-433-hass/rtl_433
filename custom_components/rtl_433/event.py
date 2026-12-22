@@ -116,6 +116,16 @@ class Rtl433Event(Rtl433Entity, EventEntity):
         ):
             seed.insert(0, DoorbellEventType.RING)
         self._attr_event_types = seed
+        self._creating_frame: NormalizedEvent | None = None
+
+    def note_creating_frame(self, event: NormalizedEvent) -> None:
+        """Keep the live press that created this entity, to fire once added.
+
+        A replay is not kept: a press from before the entity existed must not
+        fire late.
+        """
+        if not event.is_replay and not event.is_repaint:
+            self._creating_frame = event
 
     async def async_added_to_hass(self) -> None:
         """Subscribe to updates and persist the declared ``event_map`` types.
@@ -127,6 +137,14 @@ class Rtl433Event(Rtl433Entity, EventEntity):
         writes when the stored set grows), so re-adding is a no-op.
         """
         await super().async_added_to_hass()
+
+        if (frame := self._creating_frame) is not None:
+            self._creating_frame = None
+            # Deferred to the next loop iteration, after Home Assistant writes the
+            # entity's initial ``unknown`` state, so the press is a state *change*
+            # like any other rather than the state the entity was added with.
+            handle = self.hass.loop.call_soon(self._handle_dispatch, frame)
+            self.async_on_remove(handle.cancel)
 
         declared = list(dict.fromkeys((self._descriptor.event_map or {}).values()))
         if declared:
