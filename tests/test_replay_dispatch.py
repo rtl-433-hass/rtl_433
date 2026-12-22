@@ -947,6 +947,7 @@ def test_never_expire_device_accepts_a_replay_of_any_age(hass):
 
     assert sensor._within_silence_timeout(_T0) is True
     assert sensor._within_silence_timeout(None) is True
+    sensor._coordinator._effective_timeout.assert_called_with(_DEVICE_KEY)
 
 
 def test_never_expire_device_keeps_restored_availability():

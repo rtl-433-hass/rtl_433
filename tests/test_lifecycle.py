@@ -35,6 +35,7 @@ import logging
 from unittest.mock import patch
 
 from freezegun import freeze_time
+from pyrtl_433.normalizer import NormalizedEvent
 import pytest
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -44,6 +45,7 @@ from pytest_homeassistant_custom_component.common import (
     mock_restore_cache_with_extra_data,
 )
 
+from custom_components.rtl_433 import async_remove_entry
 from custom_components.rtl_433.const import (
     AVAILABILITY_TIMEOUT_NEVER,
     CALIBRATION_COMMODITY,
@@ -70,6 +72,7 @@ from custom_components.rtl_433.const import (
     ENTRY_TYPE_RECEIVER,
     LEGACY_DEFAULT_AVAILABILITY_TIMEOUT,
     NOISE_PUBLISH_INTERVAL,
+    signal_device_update,
     signal_receiver_update,
 )
 from custom_components.rtl_433.coordinator import Rtl433Coordinator
@@ -3453,3 +3456,52 @@ async def test_session_forgets_removed_devices_and_receivers(
 
     assert await hass.config_entries.async_remove(receiver.entry_id)
     assert receiver.entry_id not in hass.data[DOMAIN][DATA_SESSION]
+
+
+async def test_removing_a_receiver_that_never_loaded(hass, receiver_entry_builder):
+    """A disabled receiver has nothing to forget, and is still removable."""
+    entry = receiver_entry_builder()
+
+    # Nothing from this integration loaded at all, then another receiver only.
+    await async_remove_entry(hass, entry)
+    hass.data[DOMAIN] = {}
+    await async_remove_entry(hass, entry)
+    hass.data[DOMAIN][DATA_SESSION] = {"other": "kept"}
+    await async_remove_entry(hass, entry)
+
+    assert hass.data[DOMAIN][DATA_SESSION] == {"other": "kept"}
+
+
+async def test_silence_check_resends_the_cached_message_or_an_empty_one(
+    hass, receiver_entry_builder
+):
+    """Both refresh availability only; neither is a transmission."""
+    receiver = await _setup_receiver(
+        hass,
+        receiver_entry_builder,
+        devices={
+            _RESTORE_KEY: {
+                CONF_MODEL: "Acurite-606TX",
+                DEVICE_FIELDS: ["temperature_C"],
+            }
+        },
+    )
+    coordinator = _coordinator(hass, receiver)
+    sent = []
+    async_dispatcher_connect(
+        hass,
+        signal_device_update(receiver.entry_id, _RESTORE_KEY),
+        callback(lambda event: sent.append(event)),
+    )
+
+    with freeze_time(dt_util.utcnow() + timedelta(seconds=601)):
+        await coordinator._async_watchdog(dt_util.utcnow())
+    assert sent == [NormalizedEvent(device_key=_RESTORE_KEY, model="", is_repaint=True)]
+
+    _feed(coordinator, {"model": "Acurite-606TX", "id": 42, "temperature_C": 20.5})
+    sent.clear()
+    with freeze_time(dt_util.utcnow() + timedelta(seconds=601)):
+        await coordinator._async_watchdog(dt_util.utcnow())
+    assert [(event.fields, event.is_repaint) for event in sent] == [
+        ({"temperature_C": 20.5}, True)
+    ]
