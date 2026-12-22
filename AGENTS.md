@@ -321,10 +321,14 @@ on top:
   different times and a power cut can lose either one. The recovery touches only a
   location whose sole receiver is the one the upgrade created, and never deletes a
   row. Link rows are recognized by the **field** that builds the suffix, resolved
-  through the merged library, never by the literal suffix. The managed SDR settings are **copied** to the
-  receiver's Store key before the version bump (`_copy_sdr_store`); a copy that
-  fails raises `ConfigEntryNotReady` so the step is retried rather than finished
-  without them, and the v2 file is left in place. It is deliberately
+  through the merged library, never by the literal suffix. The managed SDR
+  settings are **copied** to the receiver's Store key before the version bump
+  (`_copy_sdr_store`); a copy that fails raises `ConfigEntryNotReady`, which leaves
+  the entry at v2 rather than finishing without them, and the v2 file is left in
+  place. Only Home Assistant 2026.10 and later retries that by itself. On 2026.9,
+  which `hacs.json` still allows, any exception from `async_migrate_entry` becomes
+  `MIGRATION_ERROR`, which cannot be reloaded, so the next attempt is the next
+  restart. It is deliberately
   **non-merging**: two of a user's
   existing entries are never folded into one location, because the integration
   cannot know which are co-located and folding them would force two histories onto

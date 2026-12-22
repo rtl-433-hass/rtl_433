@@ -64,54 +64,54 @@ New entries are created at `version=3, minor_version=1`. A v3 entry is a
   unsupported. Core MUST raise its own guard to `> 3` and MUST implement the
   v2(minor 8) → v3 step before it can coexist with this build.
 
-### `async_migrate_entry` ladder (`migration.py:830-1075`)
+### `async_migrate_entry` ladder (`migration.py:832-1077`)
 
 Entry point rejects future schemas first:
 
-- **`migration.py:885-887`** — `if entry.version > 3: return False` (downgrade from
+- **`migration.py:887-889`** — `if entry.version > 3: return False` (downgrade from
   a future schema is unsupported).
 
-**Version 1 → 2** (`migration.py:889-903`): the 0.1.0 per-device-entry model → the
+**Version 1 → 2** (`migration.py:891-905`): the 0.1.0 per-device-entry model → the
 single-server ("hub") model.
-- `migration.py:889-900` — a legacy **device** entry (`CONF_ENTRY_TYPE ==
+- `migration.py:891-902` — a legacy **device** entry (`CONF_ENTRY_TYPE ==
   ENTRY_TYPE_DEVICE`) processed on its own re-homes its registry objects to the
   parent server entry (`CONF_RECEIVER_ENTRY_ID`), then sets `version=2,
   minor_version=2` and returns `True`. The parent later folds and removes it.
-- `migration.py:903` — a **server** entry consolidates all child device entries
+- `migration.py:905` — a **server** entry consolidates all child device entries
   into `entry.data[CONF_DEVICES]` (via `_migrate_receiver_entry`,
-  `migration.py:782`), re-homing their registry objects before removal. Then it
+  `migration.py:784`), re-homing their registry objects before removal. Then it
   falls through the minor ladder below.
 
 **Minor-version ladder** — gated as a whole on `if entry.version <= 2`
-(`migration.py:905`), because each step below tests only `minor_version` and a v3
+(`migration.py:907`), because each step below tests only `minor_version` and a v3
 entry restarts at `minor_version = 1`; an ungated ladder would read that as an
 install stuck at v2 minor 1 and walk the v2 steps again. Each step is then guarded
 by `if (entry.minor_version or 1) < N`:
 
-- **→ minor 2** (`migration.py:911-923`): seed this entry's
+- **→ minor 2** (`migration.py:913-925`): seed this entry's
   `entry.data[CONF_USER_MAPPINGS]` from any pre-existing legacy
   `<config>/rtl_433_mappings.yaml` (read once in the executor; never modified or
   deleted). Sets `version=2, minor_version=2`.
-- **→ minor 3** (`migration.py:925-930`): disable any already-created per-device
+- **→ minor 3** (`migration.py:927-932`): disable any already-created per-device
   "Last seen" sensors (unique-id tail `:last_seen`), which now ship
   disabled-by-default. Sets `minor_version=3`.
-- **→ minor 4** (`migration.py:932-953`): drop a `CONF_AVAILABILITY_TIMEOUT`
+- **→ minor 4** (`migration.py:934-955`): drop a `CONF_AVAILABILITY_TIMEOUT`
   option still pinned to the legacy global default
   (`LEGACY_DEFAULT_AVAILABILITY_TIMEOUT == 600`) so the new device-class-aware
   defaults apply; a user-set non-default value is preserved. Sets
   `minor_version=4`.
-- **→ minor 5** (`migration.py:955-962`): rewrite already-persisted doorbell
+- **→ minor 5** (`migration.py:957-964`): rewrite already-persisted doorbell
   `event_types` from the raw `"0"`/`"1"` strings to the standardized
   `"ring"`/`"secret_knock"` types. Removes no entity; the doorbell unique_id /
   `object_suffix` is unchanged. Sets `minor_version=5`.
-- **→ minor 6** (`migration.py:964-972`): re-enable the "Last seen" sensor for
+- **→ minor 6** (`migration.py:966-974`): re-enable the "Last seen" sensor for
   event-driven devices (which now never expire) — only instances the integration
   disabled at minor 3, not ones the user disabled. Sets `minor_version=6`.
-- **→ minor 7** (`migration.py:974-997`): repeat the minor-4 cleanup — strip a
+- **→ minor 7** (`migration.py:976-999`): repeat the minor-4 cleanup — strip a
   `CONF_AVAILABILITY_TIMEOUT` still equal to the legacy default (600) that the
   options flow used to re-persist on save. The options flow no longer writes the
   sentinel, so the cleanup does not need to repeat. Sets `minor_version=7`.
-- **→ minor 8** (`migration.py:1000-1030`): strip the retired `discovery_enabled`
+- **→ minor 8** (`migration.py:1002-1032`): strip the retired `discovery_enabled`
   key, which gates nothing now that a device is created only once the user adopts
   it. `data` / `options` are rewritten only when the key was actually present.
   Sets `minor_version=8`.
@@ -125,7 +125,7 @@ by `if (entry.minor_version or 1) < N`:
 > the v2 ladder, strictly before the v3 step re-keys those rows, so the rows they
 > have to find are still at three segments.
 
-**Version 2 (minor 8) → 3** (`migration.py:1033-1075`): the entry stops being one
+**Version 2 (minor 8) → 3** (`migration.py:1035-1077`): the entry stops being one
 rtl_433 server and becomes a **location** holding one server.
 
 - `_migrate_entry_to_location` (`migration.py:678`) creates the single receiver
@@ -138,8 +138,10 @@ rtl_433 server and becomes a **location** holding one server.
   Store `rtl_433.sdr_{entry_id}` to `rtl_433.sdr_{receiver_subentry_id}`, unless
   the receiver already has some. It runs before the registry sweeps because it is
   the only part of the step that can fail: it then raises `ConfigEntryNotReady`,
-  leaving the entry at version 2 to be retried. The v2 file is never modified or
-  deleted.
+  leaving the entry at version 2 for the next attempt. Home Assistant 2026.10 and
+  later retries by itself; on 2026.9 the entry shows a migration error, which
+  cannot be reloaded, until Home Assistant restarts. The v2 file is never modified
+  or deleted.
 - `_migrate_receiver_control_unique_ids` (`migration.py:499`) re-keys every
   `f"{entry_id}:hub:{object_suffix}"` row onto
   `f"{entry_id}:receiver:{subentry_id}:{object_suffix}"`, in place via
@@ -164,7 +166,7 @@ rtl_433 server and becomes a **location** holding one server.
   while the location's sole receiver is the one the upgrade created. If a row's new
   unique_id is already taken, the row created first gets it, the other takes the
   old one, and neither is deleted (`_rekey_entity`).
-- `migration.py:1064-1073` — one write strips the connection keys and the server's
+- `migration.py:1066-1075` — one write strips the connection keys and the server's
   `unique_id` from the location's data (a location is a user-named grouping with no
   hardware identity) and sets `version=3, minor_version=1`.
 - The conversion is deliberately **non-merging**: two of a user's existing entries
@@ -175,7 +177,7 @@ rtl_433 server and becomes a **location** holding one server.
   unique_id, every device-registry identifier, and the location link. That is the
   whole reason the v2 → v3 upgrade rewrites so little.
 
-- **`migration.py:1075`** — `return True`.
+- **`migration.py:1077`** — `return True`.
 
 ---
 

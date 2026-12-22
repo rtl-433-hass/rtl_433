@@ -89,7 +89,11 @@ from custom_components.rtl_433.migration import (
     migrated_receiver_id,
 )
 from custom_components.rtl_433.receiver_settings import receiver_subentries
-from homeassistant.config_entries import ConfigSubentry
+from homeassistant.config_entries import (
+    ConfigEntryState,
+    ConfigSubentry,
+    OperationNotAllowed,
+)
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import (
     device_registry as dr,
@@ -1078,6 +1082,39 @@ async def test_a_failed_settings_copy_leaves_the_entry_to_be_retried(
     assert len(receiver_subentries(entry)) == 1
     copied = hass_storage[sdr_store_key(first_receiver_id(entry))]["data"]
     assert copied == _SDR_SETTINGS
+
+
+async def test_a_migration_error_is_recovered_by_the_next_restart(hass, hass_storage):
+    """The upgrade completes after a restart where Home Assistant does not retry.
+
+    Home Assistant 2026.9 turns any exception from the migration into
+    ``MIGRATION_ERROR``, which it refuses to reload. The state is set by hand
+    because later versions schedule a retry instead. What was saved by then is a
+    v2 entry that already has its receiver.
+    """
+    device_key = "Acurite-Tower-1234"
+    entry = _v2_entry(hass, device_key=device_key)
+    seeded = _seed_v2_registry(hass, entry, device_key)
+    _seed_v2_sdr_store(hass_storage, entry)
+    with patch.object(_SdrStore, "async_load", side_effect=OSError("disk")):
+        assert not await hass.config_entries.async_setup(entry.entry_id)
+    assert entry.version == V2_VERSION
+    entry.async_cancel_retry_setup()
+    entry.mock_state(hass, ConfigEntryState.MIGRATION_ERROR)
+    with pytest.raises(OperationNotAllowed):
+        await hass.config_entries.async_reload(entry.entry_id)
+
+    receiver = first_receiver_id(entry)
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert entry.version == CONTRACT_VERSION
+    assert first_receiver_id(entry) == receiver
+    assert hass_storage[sdr_store_key(receiver)]["data"] == _SDR_SETTINGS
+    rows = _rows(hass, entry)
+    expected = _expected_rows(entry, device_key, seeded)
+    assert {entity_id: rows.get(entity_id) for entity_id in expected} == expected
 
 
 # ===========================================================================

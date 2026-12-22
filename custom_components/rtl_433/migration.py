@@ -744,8 +744,10 @@ async def _copy_sdr_store(
     also lets the copy run again if power is lost before the entry is saved.
 
     Raises ``ConfigEntryNotReady`` when either file cannot be read or the copy
-    cannot be written, so the entry stays at version 2 and Home Assistant tries
-    again. Carrying on would finish the upgrade without the settings, and nothing
+    cannot be written, so the entry stays at version 2 and the next attempt starts
+    over. Home Assistant 2026.10 makes that attempt by itself. Before that it treats
+    any exception here as a failed migration, which it neither retries nor allows
+    to be reloaded, so the next attempt is the next restart. Carrying on would finish the upgrade without the settings, and nothing
     would look for them again. v2 could not set the entry up without reading
     this file either, so an unreadable one is not a new way to fail. A missing
     file is normal (management switched off, or never connected). Home Assistant
@@ -1043,7 +1045,7 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # unique_id by the upgrade itself.
         receiver_id = _migrate_entry_to_location(hass, entry)
         # Before the registry is touched: this is the one part of the step that
-        # can fail, and it is retried from the top.
+        # can fail, and the next attempt runs it again from the top.
         await _copy_sdr_store(hass, entry, receiver_id)
         shipped_registry, shipped_skip_keys = await _async_load_library(hass)
         registry, _ = _merge_entry_library(
