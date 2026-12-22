@@ -18,7 +18,13 @@ flowchart TD
     C -- Yes --> E["3. Create any<br/>missing entities"]
     E --> F["4. Each entity decides<br/>what to do with the message"]
     F --> G["5. Work out availability<br/>and write the state"]
-    H(["Timers and<br/>connection changes"]) --> G
+    subgraph S [Updates without a message]
+        H(["Silence check,<br/>every 30 seconds"])
+        I(["Receiver connects<br/>or disconnects"])
+        J(["Motion timer<br/>runs out"])
+        K(["Home Assistant starts<br/>or the receiver reloads"])
+    end
+    S --> G
 ```
 
 Two terms matter throughout:
@@ -135,11 +141,11 @@ flowchart TD
     B -- Yes --> C{Has this entity's field?}
     C -- Yes --> D[Convert and store the value]
     D --> E{"Motion sensor<br/>turned on?"}
-    E -- Yes --> F["Start or restart<br/>the clear timer"]
+    E -- Yes --> F["Start or restart<br/>the motion timer"]
     E -- No --> W
     F --> W([Write the state now])
     C -- No --> W
-    B -- No, replay --> G{Motion sensor with<br/>a clear timer?}
+    B -- No, replay --> G{Motion sensor with<br/>a timer?}
     G -- Yes --> X1[/Ignored/]
     G -- No --> H{Has this entity's field?}
     H -- No --> X1
@@ -205,35 +211,84 @@ new state. Fields mapped with `force_update` are the exception.
 
 ## Updates Without a Message
 
-Some state changes do not come from a radio message.
+An entity's state changes only when the entity writes it. When no message
+arrives, one of these triggers causes the write:
+
+| Trigger | When it happens | What it can change |
+| --- | --- | --- |
+| Silence check | Every 30 seconds | Availability |
+| Connection change | As soon as the receiver connects or disconnects | Availability |
+| Motion timer | 90 seconds after the last detection, by default | The value, from on to off |
+| Startup or reload | Once | The value and availability |
+
+None of them fire events.
+
+### Silence Check
+
+Marks a device `unavailable` when it has not been heard for longer than its
+timeout.
 
 ```mermaid
 flowchart TD
-    A([Every 30 seconds]) --> B{"Device silent for longer<br/>than its timeout?"}
-    B -- No --> X1[/Nothing to do/]
-    B -- Yes --> K{"Any message from it<br/>since startup?"}
-    K -- Yes --> W
-    K -- No --> X2["Not rewritten yet, so the<br/>old value stays on screen"]
-    C(["Receiver connects<br/>or disconnects"]) --> W["Rewrite the affected entities.<br/>Values stay the same and<br/>events do not fire"]
-    D([Motion clear timer ends]) --> E[Turn the sensor off]
+    A([Every 30 seconds,<br/>for each device]) --> B{"Never expires?"}
+    B -- Yes --> X1[/Nothing changes/]
+    B -- No --> C{"Silent for longer<br/>than its timeout?"}
+    C -- No --> X1
+    C -- Yes --> D{"Any message from it<br/>since startup?"}
+    D -- Yes --> E["Entities become<br/>unavailable"]
+    D -- No --> F["Entities are not rewritten,<br/>so the old value stays"]
 ```
 
-At startup, or when the receiver reloads:
+- A device can become unavailable up to 30 seconds after its timeout.
+- In the last case, the old value stays until something else rewrites the entity,
+  such as the receiver reconnecting.
+- **Last seen** keeps showing its time.
+
+### Connection Changes
 
 ```mermaid
 flowchart TD
-    F([Home Assistant starts<br/>or the receiver reloads]) --> G["Restore saved values and start<br/>each device's timeout from now"]
-    G --> H{"Replay at least as new as<br/>the saved value?"}
-    H -- Yes --> I[Use the replayed value]
-    H -- No --> J[Keep the saved value]
+    A([Receiver disconnects]) --> B["All its devices become<br/>unavailable immediately"]
+    B --> C([Receiver reconnects])
+    C --> D{"Never expires, or still<br/>within its timeout?"}
+    D -- Yes --> E["Entities show their<br/>last value again"]
+    D -- No --> F["Entities stay unavailable<br/>until a live message"]
 ```
 
-- The timeout starts again at startup, so a restored value shows for at least one
-  full timeout even if the device has stopped transmitting. If the device stays
-  silent, the old value remains until something else rewrites the entity, such as
-  the receiver reconnecting.
-- Motion sensors with a clear timer are not restored as on, and event entities do
-  not fire for restored or replayed messages.
+- A disconnect affects every device, including those that never expire.
+- After connecting, rtl_433 resends recent messages. They go through stage 1 like
+  any other message and count as replays.
+
+### Motion Timer
+
+Some motion sensors report motion but never report that it stopped, so the
+integration turns them off itself.
+
+```mermaid
+flowchart TD
+    A([Live motion message]) --> B["Turn the sensor on and<br/>start the timer"]
+    B --> C{"More motion before<br/>the timer runs out?"}
+    C -- "Yes, restart the timer" --> B
+    C -- No --> D[Turn the sensor off]
+```
+
+You can change the delay for each device in **Device settings**.
+
+### Startup or Reload
+
+```mermaid
+flowchart TD
+    A([Home Assistant starts<br/>or the receiver reloads]) --> B["Restore saved values"]
+    B --> C["Start each device's<br/>timeout from now"]
+    C --> D{"Replay at least as new as<br/>the saved value?"}
+    D -- Yes --> E[Use the replayed value]
+    D -- No --> F[Keep the saved value]
+```
+
+- A restored value shows for at least one full timeout, even if the device has
+  stopped transmitting.
+- Motion sensors with a timer are not restored as on, because the timer does not
+  survive a restart.
 
 ## Follow a Message in the Logs
 
