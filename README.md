@@ -102,6 +102,13 @@ replace device** page shows one card per sensor rather than one per receiver,
 listing which receivers received it and the readings from whichever received it last,
 and adding it once covers the location.
 
+**Already have two locations for the same place?** Updating never combines them,
+so do it once yourself: use **Add a receiver** on the location you want to keep,
+and enter the server of the other one. Before anything changes, a confirmation
+lists the duplicate entities that will be removed. Make a backup first, because
+this can't be undone. See
+[Combining two locations](https://rtl-433-hass.github.io/rtl_433/latest/configuration/#combining-two-locations).
+
 Removing a receiver drops that receiver's own entities — its radio controls,
 diagnostics, connectivity, and its per-receiver signal entities — and leaves the
 merged devices and their history alone. Removing a location's **last** receiver

@@ -54,6 +54,8 @@ integration adds to Home Assistant's own WebSocket API see
     over `pyrtl_433.library`, cached on `hass.data`),
     and `receiver_settings.py` (receiver-entry setting resolvers: `_receiver_*`,
     `_calibration_map`).
+  - `location_merge.py` — merges one location into another, and finishes at setup
+    a merge that was interrupted (see [Merging two locations](#merging-two-locations)).
 - `docs/device-library.md` — the Home-Assistant-facing device-library guide (UI
   overrides, diagnostics, workflow). The **authoritative schema reference** is
   upstream: <https://rtl-433-hass.github.io/pyrtl_433/latest/device-library/>.
@@ -251,8 +253,8 @@ on top:
   entry in it is rendered into the payload pushed to every open panel. Adopted
   devices are never in this map, so the cap needs no notion of a protected key
   and cannot reach state an entity is reading. A key on **both** stored lists
-  (only a deliberate consolidation can do that) resolves to **ignored**
-  (`receiver_settings._location_adopted_devices`).
+  resolves to **ignored** (`receiver_settings._location_adopted_devices`). Nothing
+  puts one there today: a location merge resolves the conflict the other way.
   A device becomes real only through `adoption.async_adopt_devices`, which
   promotes the merged record through every receiver's `coordinator.adopt_device`
   (or `mark_adopted`, for a receiver that never received it) and fires the **same**
@@ -281,16 +283,9 @@ on top:
   or entity `unique_id`s; do not open-code a re-key elsewhere. It re-emits the
   `COMPATIBILITY_CONTRACT.md` identifier/unique_id templates verbatim (only the
   `device_key` value changes), so the contract is unaffected by a replace.
-  **That rule now also covers location consolidation.**
-  `async_consolidate_location` (same module) is the same problem one scope up —
-  every row under a source location's `entry_id` re-pointed onto a target's — and
-  it reuses the same load-bearing ordering (*free the duplicate rows first, then
-  mutate survivors in place via `async_update_entity`*). It is the **only**
-  sanctioned place for that too; do not add registry surgery to `migration.py`.
-  Where both locations already recorded the same physical sensor, HA allows only
-  one row per `unique_id`, so the merge keeps the **earliest-added receiver's**
-  entity (subentry creation order), removes the other, and raises the
-  `history_merged_on_consolidation` Repairs notice naming what was dropped.
+  Moving rows from one location's `entry_id` to another's is the same problem one
+  scope up, and `location_merge.py` is the only sanctioned place for that (see
+  [Merging two locations](#merging-two-locations)).
 - `id_change.py` suggests a replacement through a fixable repair when an
   added device has gone quiet and exactly one same-model/channel/subtype pending
   candidate fits, with at least two sightings and similar temperature/humidity
@@ -448,6 +443,61 @@ on top:
   overriding the adopted/persisted center frequency (gated on a
   persisted `initial_freq_seeded` flag, not on the desired store being empty), and
   never re-applied after the user later changes the frequency via the control.
+
+## Merging two locations
+
+The upgrade never merges, so a user with two servers in one place has two
+locations. They merge them through **Add a receiver**: when the entered server
+belongs to another location, `ReceiverSubentryFlowHandler.async_step_merge` asks
+for confirmation and calls `location_merge.async_consolidate_location`. This is
+decided before connecting, so an offline server can be merged.
+
+- **The location the user started from is the target, and its entities win.** Its
+  age does not matter. The source's entity for the same `unique_id` is removed,
+  and the persistent `history_merged_on_consolidation` repair lists all of them.
+- **What is shown is what is done.** `plan_location_merge` returns a
+  `LocationMergePlan`. The form shows it, the merge writes its `data` / `options`
+  and finds duplicates with the same `_split_rows`. The merge gets the plan that
+  was shown and raises `LocationMergeChanged` if a new one differs, checked again
+  after both locations are unloaded. A new effect of merging needs a plan field and
+  a line on the form.
+- **Finished, never undone.** The first write puts the merged settings and
+  `CONF_MERGED_LOCATIONS` (`{source entry_id: [receiver ids]}`) on the target.
+  Every later step can be repeated, and `async_finish_merges` repeats all of them
+  on every setup, before any entity is created. Until the target has done that,
+  the source refuses to set up (`merge_target`). **Never remove the note**: nothing
+  tells us when the registries have reached the disk, and it holds the only link
+  from the rows still stored under the source's id to this location.
+- **Do not `await` between that first write and the end of the registry changes**,
+  or a save can catch them half-way.
+- **Order matters**: remove duplicates (an id must be free before a row can take
+  it), move entities, then devices (HA deletes the entities of a device that
+  leaves their config entry). Rows are changed in place.
+- **Receivers keep their subentry id**, which is what their entities, device and
+  managed-settings Store are keyed by. Only the leading entry id of each identity
+  changes.
+- **`_recover_unsaved_rekey` runs first**, once per merged location with the
+  receivers it had, because a registry can predate both the upgrade and the merge.
+- **Device rows**: a device only the source had keeps its device id, so its device
+  automations keep working. For a shared device the target's row stays and the
+  source's is removed, as is the source's location device.
+
+What becomes of each stored setting (`_plan`; the target's wins unless noted):
+
+| Setting | Result |
+| --- | --- |
+| Device timeout, calibration, motion clear delay | The target's record for a shared device, set or not. A device only the source had keeps its own. |
+| `fields`, `event_types` of a shared device | Combined |
+| Ignored devices | Combined, except that a device used in either location stays in use |
+| Mapping overrides, per field and per `models:` entry | The source's is added only if the target has none for it and no target device reports the field |
+| Default availability timeout | The target's; the form says so if it changes for a device that moves |
+| `manage_settings` | Kept per receiver; a location-wide value is first written onto its receivers |
+
+`manage_settings` in `entry.options` overrides every receiver's own setting. It is
+only there on locations from before receivers had one. Before a location gets
+another receiver, or one receiver's setting is changed,
+`async_retire_shared_manage_settings` moves it onto the receivers. Without that, a
+radio the user configured by hand could come under Home Assistant's control.
 
 ## Approval surfaces (adoption service, WebSocket API, panel)
 
