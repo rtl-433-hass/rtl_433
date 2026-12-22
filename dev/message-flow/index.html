@@ -1127,16 +1127,12 @@ has reported before. This stage covers a field that has no entity yet.</p>
     E -- No --&gt; F["Create it and remember&lt;br/&gt;the field for next startup"]
     F --&gt; H{Which kind?}
     H -- "Sensor or binary sensor" --&gt; I["Starts with this reading"]
-    H -- Event --&gt; J{"Device's first message&lt;br/&gt;since startup?"}
-    J -- Yes --&gt; K["Fires for this message&lt;br/&gt;if it is live"]
-    J -- No --&gt; L["Does not fire until&lt;br/&gt;the next message"]</code></pre>
+    H -- Event --&gt; J["Fires for this message&lt;br/&gt;if it is live"]</code></pre>
 <ul>
 <li>A model-specific mapping takes priority over a general one. Your own mappings
   take priority over the shipped library.</li>
 <li>Two fields can map to the same entity, such as <code>rain_in</code> and <code>rain_mm</code>. Only
   the first in alphabetical order creates it.</li>
-<li>If a known device sends a new kind of event partway through a session, that
-  first press creates the entity but does not fire it.</li>
 </ul>
 <h2 id="4-update-each-entity">4. Update Each Entity<a class="headerlink" href="#4-update-each-entity" title="Permanent link">&para;</a></h2>
 <p>Every entity on the device receives the message and handles it according to its
