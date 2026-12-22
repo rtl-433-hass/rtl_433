@@ -192,6 +192,11 @@ Every pull request to `main` must pass:
 
 CodeQL also runs (`.github/workflows/codeql.yml`).
 
+Pull requests merge through a merge queue, which runs the required checks again
+on the combined result. A workflow that provides a required check must have a
+`merge_group` trigger, or the queue waits for it until it times out. Mutation is
+not a required check and does not run in the queue.
+
 ## Pull-request checklist
 
 - [ ] Commits and the PR title follow Conventional Commits.
