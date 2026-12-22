@@ -20,8 +20,13 @@ You can extend or correct device mappings directly from the Home Assistant UI.
 
 > **Settings → Devices & Services → rtl_433 → Configure (the gear icon) → Device mappings**
 
-The *Device mappings* step opens Home Assistant's built-in YAML editor pre-filled
-with that receiver's current mappings. You edit mappings as YAML, using the
+The *Device mappings* step opens Home Assistant's built-in YAML editor. It shows
+only the mappings you have saved for that receiver, so it is blank until you save
+one. It does not list the devices rtl_433 has discovered or the mappings that ship
+with the integration. To add a device, see
+[Adding Devices](device-discovery.md#adding-devices).
+
+You edit mappings as YAML, using the
 [same schema as pyrtl_433](https://rtl-433-hass.github.io/pyrtl_433/latest/device-library/): top-level keys are rtl_433
 field names, values are entry mappings. They may optionally include a `skip_keys:` list to add extra
 skip entries, and an optional [`models:` block](#model-scoped-mappings-models) to
@@ -267,7 +272,10 @@ The class default has two outcomes:
   could mark a healthy device unavailable. A field is
   event-driven when it uses `platform: event` **or** sets `event_driven: true`
   (e.g. `motion`, `contact_open`, `reed_open`, `closed`, `alarm`). The set is
-  derived from the active library (upstream descriptors plus user mappings).
+  derived from the active library (upstream descriptors plus user mappings) for
+  the device's own model. A [`models:` entry](#model-scoped-mappings-models)
+  replaces the global one, so set `event_driven: true` in it to keep a door or
+  motion field event-driven, or leave it out to make that model periodic.
 - **Periodic** → a finite default (10 min). Everything else — temperature,
   humidity, power, etc. — which reports at regular intervals.
 
