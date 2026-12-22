@@ -3232,3 +3232,42 @@ async def test_setup_wires_the_event_time_advisory(hass, receiver_entry_builder)
     await hass.async_block_till_done()
 
     assert issue_reg.async_get_issue(DOMAIN, issue_id) is not None
+
+
+# --------------------------------------------------------------------------- #
+# Restored values after a restart or a reload                                  #
+# --------------------------------------------------------------------------- #
+_RESTORE_KEY = "Acurite-606TX-42"
+_RESTORE_EID = "sensor.acurite_606tx_42_temperature"
+
+
+def _backlog_before_platforms(monkeypatch, messages) -> None:
+    """Deliver ``messages`` as they usually arrive: before the platforms exist."""
+    start = Rtl433Coordinator.async_start
+
+    async def _start(self) -> None:
+        await start(self)
+        for message in messages:
+            _feed(self, message)
+
+    monkeypatch.setattr(Rtl433Coordinator, "async_start", _start)
+
+
+async def test_event_entity_is_created_when_the_backlog_holds_a_press(
+    hass, receiver_entry_builder, monkeypatch
+):
+    """A replayed press cached before setup must not stop the entity loading."""
+    sent = (dt_util.utcnow() - timedelta(minutes=2)).isoformat()
+    _backlog_before_platforms(
+        monkeypatch,
+        [{"model": "Acurite-606TX", "id": 42, "button": "A", "time": sent}],
+    )
+    await _setup_receiver(
+        hass,
+        receiver_entry_builder,
+        devices={
+            _RESTORE_KEY: {CONF_MODEL: "Acurite-606TX", DEVICE_FIELDS: ["button"]}
+        },
+    )
+
+    assert hass.states.get("event.acurite_606tx_42_button").state == "unknown"

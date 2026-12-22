@@ -250,6 +250,10 @@ class Rtl433Event(Rtl433Entity, EventEntity):
         """No-op: HA's ``EventEntity.async_internal_added_to_hass`` restores the
         last displayed event; there is no steady measurement state to restore."""
 
+    def _accepts_replay(self) -> bool:
+        """Refuse replays: a press has no value to hold, only a moment to fire."""
+        return False
+
     def _apply_value(self, raw_value: Any) -> None:
         """No-op: ``Rtl433Event`` overrides ``_handle_dispatch`` and never calls
         this."""
