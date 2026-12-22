@@ -42,7 +42,7 @@ exactly once per flip.
 
 :class:`_AvailabilityMixin` is mixed into ``Rtl433Coordinator`` (see ``base.py``).
 It relies on the runtime state declared in that class's ``__init__``
-(``last_seen``, ``available``, ``devices``, ``event_driven_keys``,
+(``last_seen``, ``available``, ``devices``, ``event_driven_keys_for_model``,
 ``availability_timeout``, ``effective_timeout_resolver``, ``_logged_timeouts``,
 ``_disconnected_since``, ``_devices_offline``) and on ``_dispatch`` from
 :class:`._events._EventProcessingMixin`.
@@ -61,6 +61,7 @@ from homeassistant.util import dt as dt_util
 from ..const import (
     AVAILABILITY_TIMEOUT_NEVER,
     CONF_DEVICES,
+    CONF_MODEL,
     DEVICE_FIELDS,
     LOGGER,
     class_default_timeout,
@@ -187,14 +188,32 @@ class _AvailabilityMixin:
         live = None if normalized is None else normalized.fields
         return known_field_keys(adopted, live)
 
+    def _event_driven_keys(self, device_key: str) -> frozenset[str]:
+        """Return the event-driven field keys for a device's model.
+
+        The model comes from the persisted record first, which is what the entity
+        platforms resolve descriptors with and is known before a device silent
+        since a restart transmits again. The live event covers a device still being
+        added, whose record is not written yet. With neither, only the global
+        mappings apply.
+        """
+        if self.event_driven_keys_for_model is None:
+            return frozenset()
+        device_cfg = self.entry.data.get(CONF_DEVICES, {}).get(device_key, {})
+        model = device_cfg.get(CONF_MODEL)
+        if not model and (normalized := self.devices.get(device_key)) is not None:
+            model = normalized.model
+        return self.event_driven_keys_for_model(model)
+
     def _class_default_timeout(self, device_key: str) -> int:
         """Return the device-class default timeout for a device.
 
         Classifies event-driven vs periodic from the device's restart-safe field
         set (:meth:`_known_field_keys` — adopted fields unioned with the latest
-        live payload) against ``self.event_driven_keys`` (derived from the entry's
-        device library). An event-driven device (open/close/motion/button/
-        doorbell — no periodic check-in) gets the never-expire default; everything
+        live payload) against the keys that are event-driven for its model
+        (:meth:`_event_driven_keys`, derived from the entry's device library). An
+        event-driven device (open/close/motion/button/doorbell — no periodic
+        check-in) gets the never-expire default; everything
         else, including a device with no known fields at all, gets the periodic
         default. Reading the adopted fields — not only the live payload — is what
         keeps an event device that has been silent since a restart on never-expire
@@ -202,13 +221,13 @@ class _AvailabilityMixin:
         timeout.
         """
         payload = dict.fromkeys(self._known_field_keys(device_key))
-        return class_default_timeout(payload, self.event_driven_keys)
+        return class_default_timeout(payload, self._event_driven_keys(device_key))
 
     def is_event_driven_device(self, device_key: str) -> bool:
         """Whether the device's known fields mark it event-driven (no check-in).
 
         Delegates to :func:`pyrtl_433.availability.is_event_driven`: ``True``
-        when any of the device's field keys is in ``self.event_driven_keys``
+        when any of the device's field keys is event-driven for its model
         (open/close/motion/button/doorbell — transmits only on a state change, so
         availability never expires and conveys no freshness). Considers both the
         restart-safe adopted fields and the latest live payload (via
@@ -219,7 +238,7 @@ class _AvailabilityMixin:
         availability class default.
         """
         return is_event_driven(
-            self._known_field_keys(device_key), self.event_driven_keys
+            self._known_field_keys(device_key), self._event_driven_keys(device_key)
         )
 
     def _resolve_timeout(self, device_key: str) -> tuple[int, str]:

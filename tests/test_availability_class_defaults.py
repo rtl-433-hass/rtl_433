@@ -32,10 +32,12 @@ from pyrtl_433.library import FieldDescriptor, event_driven_field_keys
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.rtl_433.config_flow import Rtl433ConfigFlow
 from custom_components.rtl_433.const import (
     AVAILABILITY_TIMEOUT_NEVER,
     CONF_AVAILABILITY_TIMEOUT,
     CONF_MODEL,
+    CONF_USER_MAPPINGS,
     DEFAULT_AVAILABILITY_TIMEOUT,
     DEVICE_FIELDS,
     DEVICE_TIMEOUT_OVERRIDE,
@@ -662,3 +664,162 @@ async def test_log_timeout_change_relogs_on_change(
     assert "source=receiver-default" in lines[0]
     assert "timeout=300s" in lines[1]
     assert "source=override-or-receiver" in lines[1]
+
+
+# ---------------------------------------------------------------------------
+# Model-scoped (``models:``) classification
+# ---------------------------------------------------------------------------
+
+_SCOPED_MODEL = "Acme-Contact"
+_SCOPED_KEY = "Acme-Contact-1"
+_OTHER_MODEL = "Acme-Thermostat"
+_OTHER_KEY = "Acme-Thermostat-2"
+
+
+def _scoped_receiver(
+    receiver_entry_builder,
+    field: str,
+    attributes: dict,
+    *,
+    scoped_model: str = _SCOPED_MODEL,
+) -> MockConfigEntry:
+    """Build a receiver with two models that share ``field``, one of them mapped.
+
+    Only ``_SCOPED_MODEL`` has a ``models:`` entry for ``field``. No explicit
+    timeout is set at either tier, so the device-class default decides.
+    """
+    receiver = receiver_entry_builder(
+        availability_timeout=None,
+        devices={
+            _SCOPED_KEY: {CONF_MODEL: scoped_model, DEVICE_FIELDS: [field]},
+            _OTHER_KEY: {CONF_MODEL: _OTHER_MODEL, DEVICE_FIELDS: [field]},
+        },
+    )
+    mapping = {"name": "Scoped", "object_suffix": "scoped", **attributes}
+    return MockConfigEntry(
+        domain=DOMAIN,
+        version=Rtl433ConfigFlow.VERSION,
+        minor_version=Rtl433ConfigFlow.MINOR_VERSION,
+        data={
+            **receiver.data,
+            CONF_USER_MAPPINGS: {"models": {_SCOPED_MODEL: {field: mapping}}},
+        },
+    )
+
+
+_EVENT_DRIVEN_STATE = {
+    "platform": "binary_sensor",
+    "device_class": "opening",
+    "payload": {"on": "open", "off": "closed"},
+    "event_driven": True,
+}
+
+
+@pytest.mark.parametrize(
+    "attributes",
+    [_EVENT_DRIVEN_STATE, {"platform": "event", "device_class": "button"}],
+    ids=["event_driven", "platform_event"],
+)
+async def test_model_scoped_event_driven_device_never_expires(
+    hass, receiver_entry_builder, attributes
+):
+    """A ``models:`` entry classifies its own model, and only that model.
+
+    ``state`` is generic, so the mapping must be scoped to one model. That model
+    never expires, while another model emitting ``state`` stays periodic.
+    """
+    coordinator = await _setup(
+        hass, _scoped_receiver(receiver_entry_builder, "state", attributes)
+    )
+
+    start = dt_util.utcnow()
+    with freeze_time(start):
+        _feed(coordinator, {"model": _SCOPED_MODEL, "id": 1, "state": "open"})
+        _feed(coordinator, {"model": _OTHER_MODEL, "id": 2, "state": "open"})
+        await hass.async_block_till_done()
+
+    with freeze_time(start + timedelta(days=7)):
+        await coordinator._async_watchdog(dt_util.utcnow())
+        await hass.async_block_till_done()
+
+    assert coordinator.available[_SCOPED_KEY] is True
+    assert coordinator.available[_OTHER_KEY] is False
+
+
+async def test_model_scoped_device_silent_since_restart_never_expires(
+    hass, receiver_entry_builder
+):
+    """The model comes from the stored record until the device transmits again.
+
+    Last seen follows the same classification: enabled for the event-driven
+    model, disabled for the periodic one.
+    """
+    receiver = _scoped_receiver(receiver_entry_builder, "state", _EVENT_DRIVEN_STATE)
+    coordinator = await _setup(hass, receiver)
+    assert not coordinator.devices
+
+    assert coordinator._effective_timeout(_SCOPED_KEY) == AVAILABILITY_TIMEOUT_NEVER
+    assert coordinator._effective_timeout(_OTHER_KEY) == DEFAULT_AVAILABILITY_TIMEOUT
+
+    ent_reg = er.async_get(hass)
+    disabled_by = {
+        key: ent_reg.async_get(
+            ent_reg.async_get_entity_id(
+                "sensor", DOMAIN, f"{receiver.entry_id}:{key}:last_seen"
+            )
+        ).disabled_by
+        for key in (_SCOPED_KEY, _OTHER_KEY)
+    }
+    assert disabled_by == {
+        _SCOPED_KEY: None,
+        _OTHER_KEY: er.RegistryEntryDisabler.INTEGRATION,
+    }
+
+
+async def test_model_scoped_entry_can_opt_out_of_event_driven(
+    hass, receiver_entry_builder
+):
+    """A model entry without ``event_driven`` beats a global event-driven key.
+
+    ``motion`` never expires globally. A model that also reports it on a schedule
+    can be mapped back to the periodic default without affecting other models.
+    """
+    coordinator = await _setup(
+        hass,
+        _scoped_receiver(
+            receiver_entry_builder,
+            "motion",
+            {
+                "platform": "binary_sensor",
+                "device_class": "motion",
+                "payload": {"on": "1", "off": "0"},
+                "event_driven": False,
+            },
+        ),
+    )
+
+    assert coordinator._effective_timeout(_SCOPED_KEY) == DEFAULT_AVAILABILITY_TIMEOUT
+    assert coordinator.is_event_driven_device(_SCOPED_KEY) is False
+    assert coordinator._effective_timeout(_OTHER_KEY) == AVAILABILITY_TIMEOUT_NEVER
+    assert coordinator.is_event_driven_device(_OTHER_KEY) is True
+
+
+async def test_model_scoped_classification_uses_live_model_when_none_is_stored(
+    hass, receiver_entry_builder
+):
+    """A stored record with no model falls back to the live event's model.
+
+    A device being added has no stored record yet, and a migrated record can hold
+    a blank model. With neither source, only the global mappings apply.
+    """
+    coordinator = await _setup(
+        hass,
+        _scoped_receiver(
+            receiver_entry_builder, "state", _EVENT_DRIVEN_STATE, scoped_model=""
+        ),
+    )
+    assert coordinator.is_event_driven_device(_SCOPED_KEY) is False
+    assert coordinator.is_event_driven_device("never-heard-of-it") is False
+
+    _feed(coordinator, {"model": _SCOPED_MODEL, "id": 1, "state": "open"})
+    assert coordinator.is_event_driven_device(_SCOPED_KEY) is True

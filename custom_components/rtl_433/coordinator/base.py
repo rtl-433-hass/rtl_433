@@ -154,8 +154,9 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
 
     Injectable attributes (wired by the integration setup in ``__init__.py``):
         ``skip_keys``: ``set[str]`` of keys excluded from measurement fields.
-        ``event_driven_keys``: ``frozenset[str]`` of rtl_433 field keys that mark
-            a device as event-driven (never-expire availability default).
+        ``event_driven_keys_for_model``: ``Callable[[str | None], frozenset[str]]``
+            returning the rtl_433 field keys that mark a device of that model as
+            event-driven (never-expire availability default).
         ``manage_settings``: ``bool`` per-receiver toggle for adopting + enforcing the
             managed SDR settings. When ``True`` the coordinator adopts the
             server's current settings on first connect, persists the desired
@@ -217,7 +218,9 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         availability_timeout: int = DEFAULT_AVAILABILITY_TIMEOUT,
         initial_center_frequency: float | None = None,
         skip_keys: set[str] | frozenset[str] | None = None,
-        event_driven_keys: frozenset[str] | None = None,
+        event_driven_keys_for_model: (
+            Callable[[str | None], frozenset[str]] | None
+        ) = None,
         adopted_keys: set[str] | frozenset[str] | None = None,
         ignored_keys: set[str] | frozenset[str] | None = None,
     ) -> None:
@@ -247,13 +250,13 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # entities as a measurement field. The client always excludes it too, but
         # keep it here so the injected skip-key set the client receives is explicit.
         self.skip_keys.add("time")
-        # rtl_433 field keys whose presence marks a device as event-driven (no
-        # periodic check-in -> never-expire availability). Derived from the
-        # entry's device library by the setup layer (``event_driven_field_keys``)
-        # and passed in; an empty set means "classify everything as periodic".
-        self.event_driven_keys: frozenset[str] = (
-            event_driven_keys if event_driven_keys is not None else frozenset()
-        )
+        # Returns the rtl_433 field keys whose presence marks a device of the
+        # given model as event-driven (no periodic check-in -> never-expire
+        # availability). A lookup rather than one set because ``models:`` mappings
+        # classify the same key differently per model. Backed by the entry's device
+        # library in the setup layer (``event_driven_field_keys``); ``None`` means
+        # "classify everything as periodic".
+        self.event_driven_keys_for_model = event_driven_keys_for_model
 
         # --- Injectable hooks (wired by the integration setup) ----------------
         self.new_device_callback: Callable[[str, str, bool], None] | None = None

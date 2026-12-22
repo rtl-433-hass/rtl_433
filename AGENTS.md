@@ -110,7 +110,9 @@ own copy of any of that; it consumes the library:
 - **`pyrtl_433.availability`** — `is_event_driven(field_keys, event_driven_keys)`
   and `known_field_keys(adopted, live)`, the pure classifier half of the silence
   policy. `coordinator/_watchdog.py` supplies the two HA-side inputs (the adopted
-  fields on the config entry, the live `NormalizedEvent.fields`) and
+  fields on the config entry, the live `NormalizedEvent.fields`), resolves the
+  event-driven keys **for the device's model** (`models:` entries classify the
+  same field differently per model), and
   `const.class_default_timeout` maps the boolean onto the integration's own
   never-expire / periodic timeout constants. Timeout policy stays in the
   integration.

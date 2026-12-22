@@ -272,7 +272,8 @@ def class_default_timeout(
     missing/non-dict payload (device not yet seen) falls back to the periodic
     default.
 
-    ``event_driven_keys`` is derived from the active device library via
+    ``event_driven_keys`` is the set for the device's own model, derived from the
+    active device library via
     :func:`pyrtl_433.library.event_driven_field_keys`, so the classification
     stays in sync with the shipped library and any per-receiver user mappings. The
     intersection test itself is

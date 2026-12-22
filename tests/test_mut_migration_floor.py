@@ -1082,6 +1082,55 @@ class TestEnableLastSeenForEventDrivenDevices:
         updated = ent_reg.async_get(ent.entity_id)
         assert updated.disabled_by is er.RegistryEntryDisabler.INTEGRATION
 
+    async def test_model_scoped_mappings_decide_per_device(
+        self, hass, receiver_entry_builder
+    ):
+        """A ``models:`` entry decides for its own model, in both directions."""
+        fields = {"Scoped-In": "state", "Scoped-Out": "motion", "Unscoped": "state"}
+        base = receiver_entry_builder(
+            devices={
+                f"{model}-1": {CONF_MODEL: model, DEVICE_FIELDS: [field]}
+                for model, field in fields.items()
+            }
+        )
+        mapping = {
+            "platform": "binary_sensor",
+            "payload": {"on": "1", "off": "0"},
+            "object_suffix": "scoped",
+        }
+        receiver = _make_receiver(
+            data={
+                **base.data,
+                CONF_USER_MAPPINGS: {
+                    "models": {
+                        "Scoped-In": {"state": {**mapping, "event_driven": True}},
+                        "Scoped-Out": {"motion": {**mapping, "event_driven": False}},
+                    }
+                },
+            }
+        )
+        receiver.add_to_hass(hass)
+        ent_reg = er.async_get(hass)
+        entity_ids = {
+            model: ent_reg.async_get_or_create(
+                "sensor",
+                DOMAIN,
+                f"{receiver.entry_id}:{model}-1:{_LAST_SEEN_OBJECT_SUFFIX}",
+                config_entry=receiver,
+                disabled_by=er.RegistryEntryDisabler.INTEGRATION,
+            ).entity_id
+            for model in fields
+        }
+
+        await _enable_last_seen_for_event_driven_devices(hass, receiver, ent_reg)
+
+        enabled = {
+            model
+            for model, entity_id in entity_ids.items()
+            if ent_reg.async_get(entity_id).disabled_by is None
+        }
+        assert enabled == {"Scoped-In"}
+
     async def test_already_enabled_sensor_not_touched(
         self, hass, receiver_entry_builder
     ):
