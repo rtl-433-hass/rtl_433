@@ -116,17 +116,13 @@ flowchart TD
     E -- No --> F["Create it and remember<br/>the field for next startup"]
     F --> H{Which kind?}
     H -- "Sensor or binary sensor" --> I["Starts with this reading"]
-    H -- Event --> J{"Device's first message<br/>since startup?"}
-    J -- Yes --> K["Fires for this message<br/>if it is live"]
-    J -- No --> L["Does not fire until<br/>the next message"]
+    H -- Event --> J["Fires for this message<br/>if it is live"]
 ```
 
 - A model-specific mapping takes priority over a general one. Your own mappings
   take priority over the shipped library.
 - Two fields can map to the same entity, such as `rain_in` and `rain_mm`. Only
   the first in alphabetical order creates it.
-- If a known device sends a new kind of event partway through a session, that
-  first press creates the entity but does not fire it.
 
 ## 4. Update Each Entity
 
