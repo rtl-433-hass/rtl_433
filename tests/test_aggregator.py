@@ -7,9 +7,9 @@ tests pin what the integration does with that:
 * **grouping** -- both receivers register one location-scoped device identifier
   under one owning entry, so the registry resolves them to ONE device;
 * **the entity union** -- one entity per mapped field, not one per receiver;
-* **the dedup** -- a near-duplicate inside the debounce window applies exactly
-  once, a clearly-newer frame advances the value, and a replayed frame arriving
-  after a live one never regresses it; and
+* **the dedup** -- a second receiver's copy of a transmission is dropped, every
+  other frame that is not older than the reading applied is a new one, and a
+  replayed frame arriving after a live one never regresses it; and
 * **the exclusion set** -- ``rssi`` / ``snr`` / ``last_seen`` describe the link
   between one receiver and the sensor, so they are partitioned out on the way in
   and neither unioned nor deduped;
@@ -43,6 +43,7 @@ dedup's whole rule is expressed in terms of the frame's own stamp.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from itertools import groupby
 import logging
 
 from freezegun import freeze_time
@@ -56,7 +57,7 @@ from custom_components.rtl_433.adoption import (
     async_unignore_devices,
 )
 from custom_components.rtl_433.aggregator import (
-    _MERGE_DEBOUNCE,
+    _SAME_TRANSMISSION_WINDOW,
     LAST_SEEN_FIELD,
     LINK_FIELD_KEYS,
     Rtl433LocationAggregator,
@@ -80,6 +81,7 @@ from custom_components.rtl_433.const import (
 from custom_components.rtl_433.coordinator import MAX_PENDING_CANDIDATES
 from custom_components.rtl_433.entity import REPLAY_WRITE_DELAY
 from homeassistant.config_entries import RELOAD_AFTER_UPDATE_DELAY
+from homeassistant.const import EVENT_STATE_CHANGED
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
@@ -184,10 +186,10 @@ class TestFieldPartition:
         assert unioned == {"temperature_C": 21.4}
         assert link == {}
 
-    def test_debounce_window_is_in_the_specified_band(self):
-        """2-5 s: long enough for a repeat burst plus skew, short enough to
-        never swallow a genuine new reading."""
-        assert timedelta(seconds=2) <= _MERGE_DEBOUNCE <= timedelta(seconds=5)
+    def test_the_matching_window_covers_resolution_plus_skew(self):
+        """2-5 s: one-second stamps plus a second or so of clock difference."""
+        window = _SAME_TRANSMISSION_WINDOW
+        assert timedelta(seconds=2) <= window <= timedelta(seconds=5)
 
 
 # --------------------------------------------------------------------------- #
@@ -279,28 +281,6 @@ async def test_a_clearly_newer_frame_advances_the_value(hass):
     assert _temperature(hass, location) == "22.9"
 
 
-async def test_a_near_duplicate_from_the_other_receiver_applies_exactly_once(hass):
-    """The same transmission received twice moves the value once: first wins.
-
-    The second receiver's copy carries a slightly different decoded value here
-    purely so the assertion can *see* which one was taken; a real pair would
-    agree.
-    """
-    location = await _setup_two_receivers(hass)
-    attic, garage = _coordinators(hass, location)
-    with freeze_time(_NOW):
-        _feed(attic, _frame(21.4, 0))
-        await hass.async_block_till_done()
-        assert _temperature(hass, location) == "21.4"
-
-        # Garage decodes the same transmission a beat later, and its host clock
-        # reads a little ahead -- still well inside the debounce window.
-        _feed(garage, _frame(99.9, 1))
-        await hass.async_block_till_done()
-
-    assert _temperature(hass, location) == "21.4"
-
-
 async def test_a_replay_after_a_live_frame_does_not_regress_the_value(hass):
     """A backlog replay (T0 << T1) arriving after a live frame is rejected."""
     location = await _setup_two_receivers(hass)
@@ -340,61 +320,364 @@ async def test_a_replay_still_seeds_a_field_nothing_has_applied_yet(hass):
 
 
 async def test_dedup_is_per_field_not_per_frame(hass):
-    """A frame carrying one deduped and one fresh field applies the fresh one."""
+    """A frame carrying one copied and one fresh field applies the fresh one."""
     location = await _setup_two_receivers(hass)
-    aggregator = hass.data[DOMAIN][DATA_AGGREGATOR][location.entry_id]
+    passed_on = _capture(hass, location)
     attic, garage = _coordinators(hass, location)
     with freeze_time(_NOW):
         _feed(attic, _frame(21.4, 0))
-        await hass.async_block_till_done()
         # The garage's copy repeats the temperature and adds a humidity reading
         # the attic never decoded.
-        _feed(garage, _frame(99.9, 1, humidity=55))
+        _feed(garage, _frame(21.4, 0, humidity=55))
         await hass.async_block_till_done()
 
-    assert _temperature(hass, location) == "21.4"
-    assert (_DEVICE_KEY, "humidity") in aggregator._applied
+    assert [event.fields for event in passed_on] == [
+        {"temperature_C": 21.4},
+        {"humidity": 55},
+    ]
 
 
-async def test_the_anchor_moves_to_each_applied_frame(hass):
-    """The window is measured against the *last applied* frame, not the first.
+def _capture(hass, location) -> list:
+    """Collect every event the location passes on for the sensor."""
+    events: list = []
+    async_dispatcher_connect(
+        hass,
+        signal_location_device_update(location.entry_id, _DEVICE_KEY),
+        events.append,
+    )
+    return events
 
-    A third transmission arriving just after the second is still a duplicate of
-    the second -- which only holds if applying a frame re-anchors the window on
-    it.
+
+async def _play(hass, coordinators, frames, field="temperature_C") -> list:
+    """Feed ``(receiver, value, stamp, arrival)`` frames; return the values applied.
+
+    ``stamp`` is when the receiver's own clock says the frame was sent and
+    ``arrival`` is when Home Assistant got it, both in seconds from
+    :data:`_NOW`. Separating them is what lets a case say "a slow clock" or
+    "delivered late". ``arrival`` may be left out when it equals ``stamp``.
+    """
+    location = coordinators[0].entry
+    passed_on = _capture(hass, location)
+    base = datetime.fromisoformat(_NOW)
+    for receiver, value, stamp, *arrival in frames:
+        with freeze_time(base + timedelta(seconds=arrival[0] if arrival else stamp)):
+            _feed(
+                coordinators["AB".index(receiver)],
+                {"time": _at(stamp), "model": _MODEL, "id": 42, field: value},
+            )
+            await hass.async_block_till_done()
+    return [event.fields[field] for event in passed_on if field in event.fields]
+
+
+_WINDOW = _SAME_TRANSMISSION_WINDOW.total_seconds()
+
+
+@pytest.mark.parametrize(
+    ("frames", "applied"),
+    [
+        pytest.param([("A", 1, 0), ("B", 1, 0.2)], [1], id="one press, two receivers"),
+        pytest.param(
+            [("A", 1, 0), ("B", 1, 0.1), ("A", 1, 2), ("B", 1, 2.1)],
+            [1, 1],
+            id="two presses interleaved A1 B1 A2 B2",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 1, 2), ("B", 1, 0, 2.5), ("B", 1, 2, 2.6)],
+            [1, 1],
+            id="two presses, one receiver late: A1 A2 B1 B2",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 1, 1), ("B", 1, 0.6, 1.7), ("B", 1, 1.6, 1.8)],
+            [1, 1],
+            id="A1 A2 B1 B2 with B's clock ahead by over half the gap",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("B", 1, -1.5, 0.1), ("A", 1, 2), ("B", 1, 0.5, 2.1)],
+            [1, 1],
+            id="A1 B1 A2 B2 with B's clock behind",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 1, 2), ("B", 1, 2.1)],
+            [1, 1],
+            id="B missed the first of two presses",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("B", 1, 0.1), ("B", 1, 2)],
+            [1, 1],
+            id="A missed the second of two presses",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 0, 1), ("B", 1, 0, 1.2), ("B", 0, 1, 1.3)],
+            [1, 0],
+            id="late open does not reopen",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 0, 0.9, 1), ("B", 1, 1, 1.2)],
+            [1, 0],
+            id="late open from a clock ahead does not reopen",
+        ),
+        pytest.param(
+            [("A", 0, 2), ("B", 1, 1, 2.2)],
+            [0],
+            id="late open that A never received does not reopen",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("B", 1, 0.1), ("B", 0, 1), ("A", 0, 1, 1.1)],
+            [1, 0],
+            id="either receiver may deliver the change first",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("B", 0, 0, 0.8)],
+            [1, 0],
+            id="a change inside one second of timestamp resolution",
+        ),
+        pytest.param(
+            [("B", 1, -0.9, 0.1), ("A", 1, 0, 0.2), ("B", 0, -0.2, 0.8)],
+            [1, 0],
+            id="a change is ordered by the receiver's own clock when it can be",
+        ),
+        pytest.param(
+            [("B", 1, 1.0), ("A", 1, 0, 1.1), ("A", 0, 0.8, 1.9)],
+            [1, 0],
+            id="the same with the change from the slower clock",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 0, 1), ("A", 1, 2), ("B", 0, 1, 2.1), ("B", 0, 2.9)],
+            [1, 0, 1, 0],
+            id="copies are matched once, then a repeat of the value is news",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 0, 1), ("B", 0, 1.1)],
+            [1, 0],
+            id="B missed the open and delivers only the close",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 0, _WINDOW), ("B", 1, _WINDOW, _WINDOW + 0.1)],
+            [1, 0],
+            id="an open one full window old is still recognized",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("B", 1, _WINDOW)],
+            [1],
+            id="the window is inclusive",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("B", 1, _WINDOW + 0.1)],
+            [1, 1],
+            id="past the window it is another transmission",
+        ),
+        pytest.param(
+            [("A", 1, 0), ("A", 2, 60), ("B", 2, 60.5)],
+            [1, 2],
+            id="the window follows the last transmission",
+        ),
+        pytest.param(
+            [("A", 1, 100, 0), ("B", 2, 10)],
+            [1, 2],
+            id="a clock far ahead does not silence the other receiver",
+        ),
+    ],
+)
+async def test_which_of_two_receivers_frames_are_applied(hass, frames, applied):
+    """Only a second receiver's copy of a delivered transmission is dropped."""
+    location = await _setup_two_receivers(hass)
+    assert await _play(hass, _coordinators(hass, location), frames) == applied
+
+
+async def test_a_third_receiver_is_deduped_too(hass):
+    """Every other receiver's copy is dropped, not only the next one."""
+    location = await _setup_two_receivers(hass)
+    attic, garage = _coordinators(hass, location)
+    aggregator = hass.data[DOMAIN][DATA_AGGREGATOR][location.entry_id]
+    now = datetime.fromisoformat(_NOW)
+    accepted = [
+        aggregator._accept(receiver, _DEVICE_KEY, "opened", 1, now, is_replay=False)
+        for receiver in (attic.receiver_id, garage.receiver_id, "shed") * 2
+    ]
+    assert accepted == [True, False, False] * 2
+
+
+@pytest.mark.parametrize("field", ["freq", "noise"])
+async def test_a_copy_is_recognized_when_the_receivers_measure_differently(hass, field):
+    """Tuning and noise differ per receiver, so they do not make a frame new."""
+    location = await _setup_two_receivers(hass)
+    frames = [("A", 433.91, 0), ("B", 433.94, 0.1), ("A", 433.92, 60)]
+    applied = await _play(hass, _coordinators(hass, location), frames, field)
+    assert applied == [433.91, 433.92]
+
+
+@pytest.mark.parametrize(
+    ("frames", "applied"),
+    [
+        pytest.param(
+            [("A", 1, 100), ("B", 0, 50, 101), ("B", 1, 100, 101)],
+            [1],
+            id="another receiver's backlog",
+        ),
+        pytest.param(
+            [("A", 1, 100), ("B", 0, 60, 101), ("B", 0, 105, 140)],
+            [1, 0],
+            id="a change only B received, replayed later",
+        ),
+        pytest.param(
+            [("A", 1, 100), ("B", 0, 100, 140)],
+            [1],
+            id="an equal stamp does not make a replay newer",
+        ),
+        pytest.param(
+            [("A", 1, 100), ("A", 0, 95, 101), ("A", 1, 100, 101), ("A", 0, 110, 150)],
+            [1, 0],
+            id="the same receiver's own backlog",
+        ),
+        pytest.param(
+            [("A", 1, 100), ("B", 1, 100.2), ("B", 0, 90, 140), ("B", 0, 110, 150)],
+            [1, 0],
+            id="a backlog from the receiver whose copy was dropped",
+        ),
+        pytest.param(
+            [("A", 1, 100), ("A", 0, 100, 140), ("A", 0, 110, 150)],
+            [1, 0, 0],
+            id="the same receiver replays a change within one second, then a repeat",
+        ),
+        pytest.param(
+            [("A", 1, 100), ("A", 0, 101), ("A", 1, 100, 140), ("B", 1, 100, 140)],
+            [1, 0],
+            id="a replayed open after a close",
+        ),
+    ],
+)
+async def test_replayed_frames_never_undo_a_newer_reading(hass, frames, applied):
+    """A replay is applied only when it is newer than what has been applied."""
+    location = await _setup_two_receivers(hass)
+    assert await _play(hass, _coordinators(hass, location), frames) == applied
+
+
+async def test_a_live_frame_is_not_a_copy_of_a_replayed_one(hass):
+    """An event entity ignores replays, so the live copy still has to reach it.
+
+    B reconnects and replays a press just before A delivers the same press live.
+    A third receiver's live copy is then an ordinary duplicate.
     """
     location = await _setup_two_receivers(hass)
-    attic, garage = _coordinators(hass, location)
-    base = datetime.fromisoformat(_NOW)
-    with freeze_time(base):
-        _feed(attic, _frame(21.4, 0))
-        await hass.async_block_till_done()
-    with freeze_time(base + timedelta(seconds=60)):
-        _feed(attic, _frame(22.9, 60))
-        await hass.async_block_till_done()
-        assert _temperature(hass, location) == "22.9"
-    with freeze_time(base + timedelta(seconds=61)):
-        _feed(garage, _frame(99.9, 61))
-        await hass.async_block_till_done()
+    aggregator = hass.data[DOMAIN][DATA_AGGREGATOR][location.entry_id]
+    now = datetime.fromisoformat(_NOW)
 
-    assert _temperature(hass, location) == "22.9"
+    def accept(receiver: str, *, is_replay: bool) -> bool:
+        return aggregator._accept(
+            receiver, _DEVICE_KEY, "secret_knock", 0, now, is_replay=is_replay
+        )
+
+    assert accept("B", is_replay=True) is True
+    assert accept("A", is_replay=False) is True
+    assert accept("C", is_replay=False) is False
 
 
-async def test_a_frame_exactly_on_the_window_boundary_is_a_duplicate(hass):
-    """The debounce window is inclusive: exactly ``_MERGE_DEBOUNCE`` apart is one
-    transmission, not two."""
+async def test_a_live_copy_of_an_older_replay_does_not_undo_a_newer_state(hass):
+    """The exception above holds only while nothing newer has been applied."""
+    location = await _setup_two_receivers(hass)
+    aggregator = hass.data[DOMAIN][DATA_AGGREGATOR][location.entry_id]
+    now = datetime.fromisoformat(_NOW)
+    later = now + timedelta(seconds=1)
+    accept = aggregator._accept
+
+    assert accept("B", _DEVICE_KEY, "opened", 1, now, is_replay=True) is True
+    assert accept("A", _DEVICE_KEY, "opened", 0, later, is_replay=False) is True
+    assert accept("C", _DEVICE_KEY, "opened", 1, now, is_replay=False) is False
+
+
+async def test_a_repaint_passes_through_and_is_not_remembered(hass):
+    """The watchdog's re-paint is not a transmission, so it matches nothing."""
     location = await _setup_two_receivers(hass)
     attic, garage = _coordinators(hass, location)
-    edge = _MERGE_DEBOUNCE.total_seconds()
-    base = datetime.fromisoformat(_NOW)
-    with freeze_time(base):
+    passed_on = _capture(hass, location)
+    with freeze_time(_NOW):
         _feed(attic, _frame(21.4, 0))
-        await hass.async_block_till_done()
-    with freeze_time(base + timedelta(seconds=edge)):
-        _feed(garage, _frame(99.9, edge))
+        attic._dispatch(_DEVICE_KEY, attic.devices[_DEVICE_KEY], is_repaint=True)
+        _feed(garage, _frame(21.4, 0))
         await hass.async_block_till_done()
 
-    assert _temperature(hass, location) == "21.4"
+    assert [(event.is_repaint, event.fields) for event in passed_on] == [
+        (False, {"temperature_C": 21.4}),
+        (True, {"temperature_C": 21.4}),
+        (False, {}),
+    ]
+
+
+async def test_one_receiver_is_never_deduped(hass):
+    """With a single receiver every frame reaches the entities, replays included.
+
+    There is no second copy to recognize, and the entity's own replay rules are
+    what decide, exactly as they did before a location could hold two receivers.
+    """
+    location = build_receiver_entry(
+        devices={
+            _DEVICE_KEY: {CONF_MODEL: _MODEL, DEVICE_FIELDS: ["temperature_C"]},
+        }
+    )
+    location.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(location.entry_id)
+    await hass.async_block_till_done()
+    coordinator = hass.data[DOMAIN][receiver_id(location)]
+    frames = [("A", 1, 0), ("A", 0, 0.5), ("A", 1, 1), ("A", 1, 1.5), ("A", 0, -60, 2)]
+    assert await _play(hass, [coordinator], frames) == [1, 0, 1, 1, 0]
+
+
+@pytest.mark.parametrize("receivers", [1, 2])
+async def test_quick_transmissions_all_reach_the_entities(hass, receivers):
+    """A door opened and shut in two seconds is shut, and two presses fire twice."""
+    door, bell = "Generic-Door-7", "Honeywell-ActivLink-9"
+    location = build_receiver_entry(
+        devices={
+            door: {CONF_MODEL: "Generic-Door", DEVICE_FIELDS: ["opened"]},
+            bell: {CONF_MODEL: "Honeywell-ActivLink", DEVICE_FIELDS: ["secret_knock"]},
+        },
+        receivers=[
+            build_receiver_subentry(host=f"{name}.local")
+            for name in ("attic", "garage")[:receivers]
+        ],
+    )
+    location.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(location.entry_id)
+    await hass.async_block_till_done()
+    coordinators = [
+        hass.data[DOMAIN][receiver_id(location, index)] for index in range(receivers)
+    ]
+    states: dict[str, list[str]] = {"binary_sensor": [], "event": []}
+    hass.bus.async_listen(
+        EVENT_STATE_CHANGED,
+        lambda event: (
+            states[event.data["entity_id"].partition(".")[0]].append(
+                event.data["new_state"].state
+            )
+            if event.data["entity_id"].partition(".")[0] in states
+            else None
+        ),
+    )
+    base = datetime.fromisoformat(_NOW)
+    for offset, opened in ((0, 1), (2, 0)):
+        with freeze_time(base + timedelta(seconds=offset)):
+            for coordinator in coordinators:
+                stamp = {"time": _at(offset)}
+                _feed(
+                    coordinator,
+                    {**stamp, "model": "Generic-Door", "id": 7, "opened": opened},
+                )
+                _feed(
+                    coordinator,
+                    {
+                        **stamp,
+                        "model": "Honeywell-ActivLink",
+                        "id": 9,
+                        "secret_knock": 0,
+                    },
+                )
+            await hass.async_block_till_done()
+
+    # Grouped because the garage's copy re-writes the state it already shows.
+    shown = [state for state, _repeats in groupby(states["binary_sensor"])]
+    assert shown[-2:] == ["on", "off"]
+    # An event entity's state is the time it last fired.
+    assert len({state for state in states["event"] if state.startswith("20")}) == 2
 
 
 async def test_an_unstamped_frame_after_a_stamped_one_is_applied(hass):

@@ -946,17 +946,26 @@ Durable contract for what a location's receivers do to one sensor's *values*
   they measure the *link* between one receiver and the sensor, not the sensor,
   so they are partitioned out, never deduped, never re-emitted on the location
   signal, and stay subscribed to their own receiver's signal. Do not union them —
-  the merged value would be whichever receiver won the debounce race, which is
+  the merged value would be whichever receiver arrived first, which is
   meaningless for a signal measurement.
-- **Dedup is a debounce window, not newest-`event_time`-wins.** `event_time` is
-  each receiver's *own host clock* at decode, so a strict comparison is invertible
-  by clock skew. The aggregator keeps the last-applied `(event_time, applied_at)`
-  per `(device_key, field)` and: within `_MERGE_DEBOUNCE` (3 s) → the **same
-  transmission received twice**, ignored (first applied wins); clearly older → a
-  stale frame or a reconnect-backlog replay, **rejected**; clearly newer →
-  applied. Sized from below by repeat transmissions plus decode/delivery latency
-  plus modest skew, and from above by the fact that no mapped periodic sensor
-  re-transmits a new reading faster than tens of seconds.
+- **Dedup drops a second receiver's copy, and never a frame because it came
+  soon after another.** A frame is a copy only when a **different** receiver
+  already delivered the **same value** within `_SAME_TRANSMISSION_WINDOW` (3 s)
+  and this receiver has not matched that transmission yet. Two presses therefore
+  fire twice for A1 B1 A2 B2 and for A1 A2 B1 B2, and a door that opens and shuts
+  inside the window ends up shut. The aggregator keeps the last few transmissions
+  per `(device_key, field)`, each with the stamp every receiver gave it
+  (`_Transmission`). Do not replace this with a time-only window or with
+  newest-`event_time`-wins: `event_time` is each receiver's *own host clock*.
+  Frames are ordered by one receiver's clock where that is possible, and across
+  clocks only when it is not. `_accept`'s docstring lists the cases the frames
+  cannot settle and what happens to each.
+- **A location with one receiver skips the dedup entirely**, so its entities see
+  exactly the frames they would without an aggregator.
+- **`freq` and `noise` are matched without comparing values**
+  (`_RECEIVER_MEASURED_FIELDS`), because each receiver measures its own.
+- **A live frame is never a copy of a replayed one.** `Rtl433Event` ignores
+  replays, so dropping the live copy would lose the press.
 - **A frame with no parseable `event_time` is APPLIED, not guessed at.** The cost
   is a redundant state write (and a second `event` fire); the cost of guessing
   wrong is dropping a real reading for good. Same degraded mode the

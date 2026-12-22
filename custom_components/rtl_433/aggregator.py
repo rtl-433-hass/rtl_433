@@ -22,26 +22,17 @@ split out here (:data:`LINK_FIELD_KEYS`), never re-emitted on the location signa
 and never deduped; their entities stay subscribed to their own receiver's signal.
 Everything else is a property of the sensor and unions.
 
-**The unioned fields are deduped.** ``event_time`` comes from the rtl_433 frame's
-own ``time`` field, stamped by *each receiver's host clock* at decode, so two
-receivers can disagree by their hosts' clock skew and a strict
-newest-``event_time``-wins comparison can be inverted by it. Instead the
-aggregator keeps the last-applied ``(event_time, applied_at)`` per
-``(device_key, field)`` and applies a debounce window:
+**The unioned fields are deduped.** Two receivers decode one transmission as two
+frames, and only the first may reach the entities. A frame is dropped as a copy
+only when a *different* receiver already delivered the *same* value within
+:data:`_SAME_TRANSMISSION_WINDOW`, and each delivery is matched at most once per
+receiver, so a doorbell pressed twice fires twice however the four frames
+interleave. A frame that is no copy is a new reading, unless its receiver's clock
+puts it before the reading already applied. The full rule, and the cases the
+frames cannot settle, are on :meth:`Rtl433LocationAggregator._accept`.
 
-* within :data:`_MERGE_DEBOUNCE` of the last applied frame -> the **same
-  transmission**, received twice; the value is ignored (first applied wins);
-* clearly **older** -> a stale frame or a reconnect-backlog replay; rejected, so
-  a replay can never regress a live reading;
-* clearly **newer** -> a genuine new transmission; applied.
-
-A frame the server stamped in a form this integration cannot parse has no
-``event_time`` to measure any of that against, and is applied rather than
-guessed at -- the same degraded mode the ``event_time_unusable`` repair already
-raises for, where the library's own replay suppression is off for the same
-reason. Two receivers decoding one transmission carry the *same* value, so the
-cost is a redundant state write (and, for an ``event`` entity, a second fire),
-where a wrong rejection would drop a real reading for good.
+With one receiver there is nothing to dedup, so every frame passes through
+untouched and the entities' own replay handling decides.
 
 **Availability is merged across both gates.** Each receiver has a transport gate
 (is its WebSocket up?) and each device has a silence gate (did *that* receiver
@@ -70,7 +61,7 @@ every receiver's map into one location-wide list keyed by ``device_key``, so a
 sensor two receivers receive is **one** row the user approves once, showing
 **last-received-wins** data (the most recently arrived frame from any receiver,
 with no debounce: a discovery preview only needs the freshest sample, where a
-recorded entity value needs the anti-regression guard above) and naming the
+recorded entity value needs the guard above against older frames) and naming the
 receivers that have received it. The candidate cap is applied to that **merged**
 list (:func:`enforce_pending_cap`), so a location cannot hold N times as many
 candidates by having N receivers.
@@ -114,18 +105,19 @@ if TYPE_CHECKING:
 
     from .coordinator import Rtl433Coordinator
 
-# How far apart two frames for the same ``(device_key, field)`` have to be before
-# they count as two transmissions rather than one received twice.
-#
-# Sized against what it has to absorb, from below and above. From below: a 433 MHz
-# sensor repeats each message several times within a second or so, and two
-# receivers add their own decode and delivery latency plus whatever their hosts'
-# clocks disagree by -- a few seconds covers all of it on roughly time-synced
-# hosts. From above: no periodic sensor this integration maps re-transmits a
-# *new* reading faster than a few tens of seconds, so a window of seconds cannot
-# swallow a genuine update. Named (rather than inlined) so it can be tuned
-# against a deployment whose hosts drift further apart than this.
-_MERGE_DEBOUNCE: Final = timedelta(seconds=3)
+# How far apart two receivers may stamp the same transmission. It has to cover
+# the one-second resolution rtl_433 uses by default, decode and delivery latency,
+# and the few hundred milliseconds to a second or so by which the clocks of
+# roughly time-synced hosts disagree. Frames further apart are never taken for
+# copies of each other, so a wider window mainly raises the chance of pairing two
+# separate transmissions that were each received by only one receiver.
+_SAME_TRANSMISSION_WINDOW: Final = timedelta(seconds=3)
+
+# Unioned fields whose value is the receiver's own measurement of the
+# transmission (tuning offset, noise floor), so two copies of one transmission
+# never agree on it. Copies of these are recognized without comparing the value.
+# They are not in ``LINK_FIELD_KEYS`` because that set decides the unique_id.
+_RECEIVER_MEASURED_FIELDS: Final = frozenset({"freq", "noise"})
 
 # The synthetic per-device "Last seen" field key. A sentinel no rtl_433 frame can
 # ever carry, so it never reaches the field-driven value path; it lives here
@@ -496,19 +488,19 @@ def async_emit_pending_update(hass: HomeAssistant, entry: ConfigEntry) -> None:
 
 
 @dataclasses.dataclass(slots=True)
-class _AppliedFrame:
-    """The last frame whose value was actually applied for one device field.
+class _Transmission:
+    """One transmission whose value was passed on for one device field.
 
-    ``event_time`` is the decoding receiver's own stamp (``None`` when the server
-    emits a time this integration cannot parse) and ``applied_at`` is Home
-    Assistant's own clock at the moment the value went out. The window is measured
-    on ``event_time``; ``applied_at`` is the wall-clock record of when this field
-    last changed, which is what a caller reasoning about freshness wants and what
-    no other structure here holds.
+    ``event_time`` is the stamp of the frame that was passed on, and ``stamps``
+    holds every receiver that has delivered this transmission with the stamp its
+    own clock gave it. ``live`` is false while only replayed frames have
+    delivered it, because an ``event`` entity has not fired for it yet.
     """
 
+    value: Any
     event_time: datetime | None
-    applied_at: datetime
+    live: bool
+    stamps: dict[str, datetime | None]
 
 
 class Rtl433LocationAggregator:
@@ -529,10 +521,11 @@ class Rtl433LocationAggregator:
         """Bind the aggregator to one location entry (no subscriptions yet)."""
         self.hass = hass
         self.entry = entry
-        # Last-applied frame per ``(device_key, field_key)`` -- the dedup's whole
-        # memory. Bounded by the adopted device set times its mapped fields, and
-        # cleared per device by :meth:`forget_device`.
-        self._applied: dict[tuple[str, str], _AppliedFrame] = {}
+        # The transmissions last passed on per ``(device_key, field_key)``, oldest
+        # first -- the dedup's whole memory. Never empty, trimmed to the matching
+        # window as each one is added, and cleared per device by
+        # :meth:`forget_device`.
+        self._applied: dict[tuple[str, str], list[_Transmission]] = {}
         # The coverage map: the link half of every frame, kept per
         # ``(device_key, receiver_id)`` instead of being merged away. Real frames
         # only -- no startup baseline -- because this is what a coverage display
@@ -768,15 +761,30 @@ class Rtl433LocationAggregator:
         ``available`` (the watchdog's availability re-paint carries the device's
         cached frame and no new value at all), so swallowing it would freeze
         availability on the merged device.
+
+        The dedup is skipped for a re-paint, which is not a transmission, and for
+        a location with one receiver, which has nothing to dedup.
         """
         unioned, link = partition_fields(event.fields)
         now = dt_util.utcnow()
         self._record_coverage(receiver_id, device_key, link, event)
-        accepted = {
-            field_key: value
-            for field_key, value in unioned.items()
-            if self._accept(device_key, field_key, event.event_time, now)
-        }
+        accepted = unioned
+        if len(self._hooked) > 1 and not event.is_repaint:
+            # A server clock running ahead must not make every other receiver's
+            # frames look old, so no frame counts as sent after it arrived.
+            stamp = event.event_time and min(event.event_time, now)
+            accepted = {
+                field_key: value
+                for field_key, value in unioned.items()
+                if self._accept(
+                    receiver_id,
+                    device_key,
+                    field_key,
+                    value,
+                    stamp,
+                    is_replay=event.is_replay,
+                )
+            }
         if accepted != event.fields:
             event = dataclasses.replace(event, fields=accepted)
         async_dispatcher_send(
@@ -787,50 +795,91 @@ class Rtl433LocationAggregator:
 
     def _accept(
         self,
+        receiver_id: str,
         device_key: str,
         field_key: str,
-        event_time: datetime | None,
-        now: datetime,
+        value: Any,
+        stamp: datetime | None,
+        *,
+        is_replay: bool,
     ) -> bool:
         """Decide whether one field's value is a new reading, and record it.
 
-        The rule, against the last frame actually applied for this
-        ``(device_key, field_key)``:
+        Checked in order, against the transmissions already passed on for this
+        field:
 
-        * nothing applied yet -> apply (this is the reading that seeds the
-          entity, replay or not);
-        * ``|event_time - previous.event_time| <= _MERGE_DEBOUNCE`` -> the same
-          transmission reaching us a second time, from this receiver's repeat
-          burst or from the other receiver; ignore it, first applied wins;
-        * older than that -> a stale frame or reconnect-backlog replay; reject,
-          so a replay cannot regress a live value;
-        * newer than that -> a genuine new transmission; apply.
+        * There is nothing to compare: no earlier transmission, or no readable
+          time on this frame or the last one. Apply. The aggregator does not
+          guess, because a wrong rejection loses a reading for good. This is the
+          degraded mode the ``event_time_unusable`` repair reports.
+        * Another receiver already delivered it: same value, within
+          :data:`_SAME_TRANSMISSION_WINDOW`, and not yet matched by this
+          receiver. Drop. Each receiver delivers in order, so the search starts
+          after the last transmission this receiver delivered and takes the
+          earliest match. That is what counts two quick presses as two for both
+          A1 B1 A2 B2 and A1 A2 B1 B2, and what recognizes a late copy of "open"
+          after "closed" has been applied.
+        * This receiver delivered the last transmission too. Its frames share one
+          clock and the library has already sorted live from replayed, so apply a
+          live frame, and a replayed one unless it is older or a repeat.
+        * Otherwise only the two clocks can order the frames. Apply a frame
+          stamped after the last transmission, and drop one stamped before it. A
+          live frame with an equal stamp is taken as newer, because rtl_433
+          stamps whole seconds by default and this frame arrived later.
 
-        With no parseable ``event_time`` on one side of the comparison the whole
-        rule has nothing to measure, so the frame is **applied**: the aggregator
-        does not guess. Both failure modes were considered and this is the mild
-        one -- two receivers decoding one transmission carry the *same* value, so
-        a redundant apply writes the state it already held, whereas a wrong
-        rejection would drop a genuine reading for good. (It does cost an event
-        entity a second fire. That is the same degraded mode the
-        ``event_time_unusable`` repair already raises for, where the library's
-        replay suppression is switched off for the same reason.)
+        A live copy of a transmission only seen as a replay is applied, because
+        an ``event`` entity ignores replays and has not fired for it.
 
-        ``applied_at`` is recorded alongside regardless, because it is the only
-        wall-clock record of when this field's value was last written and the
-        merged-availability work reads it.
+        Some cases cannot be decided from the frames, and resolve as follows:
+
+        * Two equal transmissions inside the window, one received only by A and
+          the other only by B, look like one transmission received twice. The
+          second is dropped: a sensor already shows the value, and an ``event``
+          entity firing once for two presses is better than twice for one.
+        * A change received by one receiver alone is dropped when its clock
+          stamps it before the last applied reading. It looks the same as an old
+          frame delivered late, which must not undo a newer state.
+        * A receiver that missed part of a rapid back-and-forth (open, closed,
+          open within the window) may have a later change matched to an earlier
+          transmission of the same value, and dropped.
+
+        In each case the next transmission corrects the state.
         """
-        previous = self._applied.get((device_key, field_key))
-        if previous is None or event_time is None or previous.event_time is None:
-            self._applied[(device_key, field_key)] = _AppliedFrame(event_time, now)
+        key = (device_key, field_key)
+        recent = self._applied.get(key)
+        sent = _Transmission(value, stamp, not is_replay, {receiver_id: stamp})
+        if recent is None or stamp is None or recent[-1].event_time is None:
+            self._applied[key] = [sent]
             return True
 
-        delta = event_time - previous.event_time
-        if abs(delta) <= _MERGE_DEBOUNCE:
-            # The same transmission, received twice. First applied wins.
+        last = recent[-1]
+        unmatched: list[_Transmission] = []
+        for earlier in reversed(recent):
+            if receiver_id in earlier.stamps:
+                break
+            unmatched.insert(0, earlier)
+        for earlier in unmatched:
+            if abs(stamp - earlier.event_time) > _SAME_TRANSMISSION_WINDOW or (
+                value != earlier.value and field_key not in _RECEIVER_MEASURED_FIELDS
+            ):
+                continue
+            earlier.stamps[receiver_id] = stamp
+            if earlier.live or is_replay or earlier is not last:
+                return False
+            earlier.live = True
+            return True
+
+        if receiver_id in last.stamps:
+            own = last.stamps[receiver_id]
+            if is_replay and (stamp < own or (stamp == own and value == last.value)):
+                return False
+        elif stamp < last.event_time or (is_replay and stamp == last.event_time):
             return False
-        if delta < timedelta(0):
-            # Clearly older: a stale frame or a reconnect backlog replay.
-            return False
-        self._applied[(device_key, field_key)] = _AppliedFrame(event_time, now)
+
+        self._applied[key] = [
+            earlier
+            for earlier in recent
+            if abs(stamp - earlier.event_time) <= _SAME_TRANSMISSION_WINDOW
+        ]
+        self._applied[key].append(sent)
         return True

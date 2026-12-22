@@ -149,13 +149,13 @@ integration separate two transmissions from the same device inside one second.
 
 With **more than one receiver in a location**, those timestamps are also what
 tell one transmission received twice from two transmissions. Each receiver stamps
-the frame with its *own* host's clock, so the integration treats frames for the
-same device and field that land within about three seconds of each other as the
-same transmission and keeps the first one. That tolerates the usual few hundred
-milliseconds of decode and delivery difference, and modest clock skew on top —
-but it assumes the receivers' clocks are roughly in sync. Run NTP on each one;
-hosts minutes apart will make one receiver's frames look like an old backlog and
-get them rejected.
+the frame with its *own* host's clock, so the integration treats a frame as a
+copy when another receiver already delivered the same value for the same device
+and field, stamped within three seconds. A second transmission from the same
+device still counts, however soon it follows: a doorbell pressed twice fires
+twice, and a door opened and closed in two seconds ends up closed. This assumes
+the receivers' clocks are roughly in sync. Run NTP on each one; a host whose clock
+is minutes slow will have its frames rejected as an old backlog.
 
 A frame with no readable timestamp is applied rather than guessed at, so with
 `time:off` the same transmission received by two receivers is written twice (and an
