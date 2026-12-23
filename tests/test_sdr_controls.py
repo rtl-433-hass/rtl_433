@@ -534,6 +534,30 @@ async def test_a_partial_answer_is_not_adopted(hass, coordinator):
     assert coordinator._desired == {}
 
 
+async def _receiver_update(coordinator) -> list[str]:
+    """Send a receiver update, run the tasks it starts, and return their names.
+
+    Each task runs once, here, instead of in the background. Applying the settings
+    sends another update, so a mistake in what starts a task would otherwise keep
+    the test running forever.
+    """
+    tasks = []
+
+    def _create(hass, coro, name) -> None:
+        assert hass is coordinator.hass
+        tasks.append((coro, name))
+
+    with patch.object(coordinator.entry, "async_create_background_task", _create):
+        coordinator._emit_receiver_update()
+        started = list(tasks)
+        for coro, _name in started:
+            await coro
+    for coro, _name in tasks[len(started) :]:
+        coro.close()
+    assert tasks == started
+    return [name for _coro, name in started]
+
+
 @pytest.mark.parametrize("hops", [False, True])
 async def test_a_frequency_left_out_on_connect_is_sent_once_the_server_answers(
     hass, receiver_entry_builder, hops
@@ -546,6 +570,7 @@ async def test_a_frequency_left_out_on_connect_is_sent_once_the_server_answers(
     server.connect(coordinator)
     await coordinator._on_connect()
     assert server.frequencies == [868300000]
+    task_name = f"rtl_433 sdr adopt {entry.entry_id}"
 
     # rtl_433 restarts, and misses the question on reconnect.
     if hops:
@@ -553,36 +578,21 @@ async def test_a_frequency_left_out_on_connect_is_sent_once_the_server_answers(
     server.restart()
     server.answers = False
     coordinator._client.connected = True
-    coordinator._emit_receiver_update()
-    await hass.async_block_till_done(wait_background_tasks=True)
+    assert await _receiver_update(coordinator) == [task_name]
     assert server.frequencies == server.configured
     # An update that says nothing about the frequencies changes nothing.
-    coordinator._emit_receiver_update()
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert server.frequencies == server.configured
+    assert await _receiver_update(coordinator) == []
 
     # The periodic refresh gets through.
     server.answers = True
     await coordinator._refresh_meta()
-    with patch.object(
-        entry,
-        "async_create_background_task",
-        wraps=entry.async_create_background_task,
-    ) as create_task:
-        coordinator._emit_receiver_update()
-    assert create_task.call_args.kwargs == {
-        "name": f"rtl_433 sdr adopt {entry.entry_id}"
-    }
+    assert await _receiver_update(coordinator) == [task_name]
     assert coordinator._sdr_incomplete is False
-    await hass.async_block_till_done(wait_background_tasks=True)
     assert server.frequencies == (server.configured if hops else [868300000])
 
     # Only once: a refresh is not a reason to overrule the server.
-    server.frequencies = [915000000]
     await coordinator._refresh_meta()
-    coordinator._emit_receiver_update()
-    await hass.async_block_till_done(wait_background_tasks=True)
-    assert server.frequencies == [915000000]
+    assert await _receiver_update(coordinator) == []
 
 
 async def test_a_single_frequency_still_survives_a_server_restart(

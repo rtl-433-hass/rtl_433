@@ -433,6 +433,8 @@ async def test_a_fresh_coordinator_manages_no_sdr_settings(hass, make_coordinato
     assert coordinator._desired == {}
     assert coordinator._managed == set()
     assert coordinator._initial_freq_seeded is False
+    assert coordinator._stale_frequencies is None
+    assert coordinator._sdr_incomplete is False
 
 
 # --------------------------------------------------------------------------- #
