@@ -66,6 +66,24 @@ def _receiver_unique_id(host: str, port: int) -> str:
     return f"hub:{host}:{port}"
 
 
+def retitle_receiver(entry: ConfigEntry, host: str, port: int) -> str:
+    """Return the title ``entry`` should have once it points at ``host:port``.
+
+    Only a title this integration generated follows the address, and it keeps the
+    form it was generated in: ``rtl_433 (host)`` for a receiver added by hand,
+    ``rtl_433 (host:port)`` for a discovered one, where the port tells apart
+    several radios on one computer. Anything else is a name the user chose, so it
+    is returned unchanged.
+    """
+    old_host = entry.data.get(CONF_HOST)
+    old_port = entry.data.get(CONF_PORT)
+    if entry.title == f"rtl_433 ({old_host})":
+        return f"rtl_433 ({host})"
+    if entry.title == f"rtl_433 ({old_host}:{old_port})":
+        return f"rtl_433 ({host}:{port})"
+    return entry.title
+
+
 async def async_rebind_receiver(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -291,7 +309,7 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
                     return self.async_update_and_abort(
                         entry,
                         unique_id=new_unique_id,
-                        title=f"rtl_433 ({host})",
+                        title=retitle_receiver(entry, host, port),
                         data_updates={
                             CONF_HOST: host,
                             CONF_PORT: port,
@@ -311,14 +329,18 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
                 if new_uid and new_uid != entry.unique_id:
                     status = await async_rebind_receiver(
-                        self.hass, entry, new_uid, conn, title=f"rtl_433 ({host})"
+                        self.hass,
+                        entry,
+                        new_uid,
+                        conn,
+                        title=retitle_receiver(entry, host, port),
                     )
                     if status == "already_configured":
                         return self.async_abort(reason="already_configured")
                     return self.async_abort(reason="reconfigure_successful")
                 return self.async_update_and_abort(
                     entry,
-                    title=f"rtl_433 ({host})",
+                    title=retitle_receiver(entry, host, port),
                     data_updates=conn,
                 )
 
@@ -532,7 +554,7 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
                     CONF_PATH: disc[CONF_PATH],
                     CONF_SECURE: disc[CONF_SECURE],
                 },
-                title=f"rtl_433 ({disc[CONF_HOST]})",
+                title=retitle_receiver(entry, disc[CONF_HOST], disc[CONF_PORT]),
             )
             return self.async_abort(reason="rebind_successful")
 

@@ -45,7 +45,7 @@ from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_time_interval
 
-from .config_flow import CONF_SECURE, async_rebind_receiver
+from .config_flow import CONF_SECURE, async_rebind_receiver, retitle_receiver
 from .const import (
     CONF_EVENT_TIME_DISMISSED,
     CONF_HOST,
@@ -480,7 +480,7 @@ class ReceiverRadioReplaceRepairFlow(RepairsFlow):
                     CONF_PATH: path,
                     CONF_SECURE: secure,
                 },
-                title=f"rtl_433 ({host})",
+                title=retitle_receiver(entry, host, port),
             )
             if status == "already_configured":
                 return self.async_show_form(

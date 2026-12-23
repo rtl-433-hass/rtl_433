@@ -12,6 +12,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 from pyrtl_433 import TimePrecision
+import pytest
 
 from custom_components.rtl_433 import repairs
 from custom_components.rtl_433.const import (
@@ -563,6 +564,38 @@ async def test_rebind_fix_flow_repoints_receiver_and_clears_issue(
 
     # And the unreachable card is gone.
     assert issue_reg.async_get_issue(DOMAIN, issue_id) is None
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("alice 433", "alice 433"),
+        ("rtl_433 (rtl433.local:8433)", "rtl_433 (rtl433-new.local:9000)"),
+    ],
+)
+async def test_rebind_fix_flow_keeps_custom_name(
+    hass: HomeAssistant, receiver_entry_builder, title, expected
+):
+    """The repair updates a generated name but not one the user chose."""
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, title=title)
+
+    flow = repairs.ReceiverRadioReplaceRepairFlow(entry)
+    flow.hass = hass
+    with patch(VALIDATE, AsyncMock(return_value=True)):
+        await flow.async_step_confirm(
+            {
+                CONF_HOST: "rtl433-new.local",
+                CONF_PORT: 9000,
+                CONF_PATH: "/ws",
+                repairs.CONF_SECURE: False,
+            }
+        )
+        await hass.async_block_till_done()
+
+    assert entry.data[CONF_HOST] == "rtl433-new.local"
+    assert entry.title == expected
 
 
 async def test_rebind_fix_flow_cannot_connect_reshows_form(
