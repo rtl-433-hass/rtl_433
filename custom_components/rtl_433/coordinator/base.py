@@ -851,6 +851,9 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         """
         if not self.manage_settings:
             return
+        # This connect applies the settings itself. The refresh below reports an
+        # update, which would otherwise apply them a second time alongside it.
+        self._sdr_incomplete = False
         self._stale_frequencies = self._client.meta.get("frequencies")
         await self._client.refresh_meta()
         self._sdr_incomplete = self._hopping() is None

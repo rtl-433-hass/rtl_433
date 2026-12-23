@@ -109,6 +109,32 @@ def _mock_setters(aioclient_mock) -> None:
     aioclient_mock.get(_CMD_URL, params={"cmd": "get_ppm_error"}, json={"result": 2})
 
 
+@pytest.fixture(autouse=True)
+def on_connect_never_starts_itself():
+    """Fail a test if handling a connect sets off handling another.
+
+    Handling a connect sends receiver updates, so a mistake in what counts as a
+    connect makes it start itself, without end, until memory runs out.
+    """
+    running = set()
+    nested = []
+    original = Rtl433Coordinator._on_connect
+
+    async def _on_connect(self) -> None:
+        if id(self) in running:
+            nested.append(self.ws_url)
+            return
+        running.add(id(self))
+        try:
+            await original(self)
+        finally:
+            running.discard(id(self))
+
+    with patch.object(Rtl433Coordinator, "_on_connect", _on_connect):
+        yield
+    assert nested == []
+
+
 @pytest.fixture
 async def coordinator(hass, receiver_entry_builder, aioclient_mock):
     """A coordinator wired to a managed receiver entry (no socket opened).
@@ -556,6 +582,38 @@ async def _receiver_update(coordinator) -> list[str]:
         coro.close()
     assert tasks == started
     return [name for _coro, name in started]
+
+
+async def test_a_reconnect_after_no_answer_applies_the_settings_once(
+    hass, receiver_entry_builder
+):
+    """The refresh on reconnect sends an update of its own, which must not count."""
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    server = _FakeServer(433.92)
+    coordinator = _managed_coordinator(hass, entry)
+    server.connect(coordinator)
+    coordinator._client.connected = True
+    server.answers = False
+    assert len(await _receiver_update(coordinator)) == 1
+    coordinator._client.connected = False
+    assert await _receiver_update(coordinator) == []
+
+    # The client reports every refresh, before the refresh returns.
+    server.answers = True
+    refresh = coordinator._client.refresh_meta
+
+    async def _refresh_and_report() -> None:
+        assert coordinator._sdr_incomplete is False
+        await refresh()
+        coordinator._emit_receiver_update()
+
+    coordinator._client.refresh_meta = _refresh_and_report
+    coordinator._client.connected = True
+
+    # ``_receiver_update`` fails if a second task starts.
+    assert len(await _receiver_update(coordinator)) == 1
+    assert server.frequencies == [433920000]
 
 
 @pytest.mark.parametrize("hops", [False, True])
