@@ -322,7 +322,8 @@ The integration is **rfxtrx-style**, not Battery-Notes-style:
   `already_configured` if a `host:port` is already owned by a discovered entry.
   Both add flows persist `manage_settings` and, when it is on and
   a frequency was entered, `initial_frequency` (MHz) into `entry.data`; the latter
-  is applied to the managed desired state **exactly once** at first connect —
+  is applied to the managed desired state **exactly once** at first connect (never
+  to a hopping server) —
   overriding the adopted/persisted center frequency (gated on a
   persisted `initial_freq_seeded` flag, not on the desired store being empty), and
   never re-applied after the user later changes the frequency via the control.
@@ -962,8 +963,15 @@ keep this contributor-facing.
     the user's explicit setup choice wins over the adopted/persisted center
     frequency even on a re-connect or after management was toggled on later, and is
     never re-applied once the user changes it via the control.
-  - **Hop-mode guard:** adoption **skips `center_frequency` when
-    `len(frequencies) > 1`** so HA never pins a hopping radio to one freq.
+  - **Hop-mode guard:** rtl_433's `center_frequency` command replaces the frequency
+    list and ends hopping, and nothing but an rtl_433 restart brings it back. So
+    adoption, the setup-frequency seed and `_enforce_all` all check `_hopping()`,
+    and HA sends a stored frequency only when that is `False`, not when it is
+    `None` (unknown). The seed is consumed on a hopping server without being
+    applied: the setup forms pre-fill 433.92, so it is not necessarily a choice.
+    `_on_connect` drops the previous `frequencies` and refreshes `meta` on **every**
+    connect, because the client keeps `meta` across a drop and the server may have
+    restarted with a config that hops.
   - **`/cmd`-down guard:** if `self.meta` is empty (getters failed / proxy hides
     `/cmd`) adoption seeds **nothing** and leaves the Store empty — never raises.
   - **Serialization lock:** all issuance (user write, reconnect replay,

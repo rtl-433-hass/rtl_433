@@ -334,6 +334,167 @@ async def test_initial_frequency_seeded_once_preserves_user_change(
     assert coordinator.get_desired(KEY_CENTER_FREQUENCY) == 868.0
 
 
+class _FakeServer:
+    """The parts of rtl_433 that a frequency command changes.
+
+    Setting one frequency replaces the whole hop list and ends hopping
+    (``set_center_freq`` in rtl_433's ``r_api.c``). Only a restart, which reads
+    the config again, brings the list back.
+    """
+
+    def __init__(self, *configured: float) -> None:
+        self.configured = [int(mhz * 1_000_000) for mhz in configured]
+        self.answers = True
+        self.restart()
+
+    def restart(self) -> None:
+        self.frequencies = list(self.configured)
+        self.ppm = 0
+
+    def connect(self, coordinator) -> None:
+        """Answer this coordinator's ``/cmd`` requests."""
+        client = coordinator._client
+
+        async def _refresh_meta() -> None:
+            if self.answers:
+                client.meta = {
+                    **client.meta,
+                    **_META_SINGLE,
+                    "center_frequency": self.frequencies[0],
+                    "frequencies": list(self.frequencies),
+                }
+
+        async def _send_cmd(command, *, val=None, arg=None) -> bool:
+            if command == "center_frequency":
+                self.frequencies = [val]
+            if command == "ppm_error":
+                self.ppm = val
+            return True
+
+        client.refresh_meta = _refresh_meta
+        client._send_cmd = _send_cmd
+
+
+def _managed_coordinator(hass, entry, initial=433.92):
+    """Return a coordinator as setup builds it, 433.92 being the form's default."""
+    return Rtl433Coordinator(
+        hass,
+        entry,
+        host="rtl433.local",
+        manage_settings=True,
+        initial_center_frequency=initial,
+    )
+
+
+async def test_a_hopping_server_keeps_hopping(
+    hass, receiver_entry_builder, hass_storage, caplog
+):
+    """Regression for #211: setup's default frequency ended hopping for good."""
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    server = _FakeServer(433.92, 915)
+    coordinator = _managed_coordinator(hass, entry)
+    server.connect(coordinator)
+
+    with caplog.at_level("INFO", logger="custom_components.rtl_433"):
+        await coordinator._on_connect()
+        await coordinator._on_connect()
+
+    # Said once, because the frequency the user may have entered is not used.
+    assert caplog.messages == [
+        "rtl_433 at ws://rtl433.local:8433/ws hops between frequencies; not "
+        "applying the initial frequency of 433.92 MHz"
+    ]
+    assert server.frequencies == [433920000, 915000000]
+    assert not coordinator.is_managed(KEY_CENTER_FREQUENCY)
+    # Everything else is managed as usual.
+    assert coordinator.is_managed(KEY_SAMPLE_RATE)
+
+    # The choice was made at setup, so it does not take effect months later, when
+    # the server's config is changed to a single frequency.
+    server.configured = [868000000]
+    server.restart()
+    after_restart = _managed_coordinator(hass, entry)
+    server.connect(after_restart)
+    await after_restart.async_load_desired_state()
+    await after_restart._on_connect()
+    assert server.frequencies == [868000000]
+
+
+async def test_hopping_comes_back_when_an_affected_server_restarts(
+    hass, receiver_entry_builder
+):
+    """A stored frequency is not sent to a server that has started hopping.
+
+    That is the state #211 left behind. What the server said before the restart
+    is still in ``meta`` at this point, and has to be ignored.
+    """
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    server = _FakeServer(433.92, 915)
+    server.frequencies = [433920000]
+    coordinator = _managed_coordinator(hass, entry)
+    server.connect(coordinator)
+    coordinator._desired = {KEY_CENTER_FREQUENCY: 433.92, KEY_PPM_ERROR: 7}
+    coordinator._managed = {KEY_CENTER_FREQUENCY, KEY_PPM_ERROR}
+    coordinator._initial_freq_seeded = True
+    await coordinator._on_connect()
+    assert server.frequencies == [433920000]
+
+    server.restart()
+    await coordinator._on_connect()
+
+    assert server.frequencies == [433920000, 915000000]
+    # The other settings are still put back.
+    assert server.ppm == 7
+
+
+async def test_no_frequency_is_sent_until_the_server_says_whether_it_hops(
+    hass, receiver_entry_builder
+):
+    """Ending hopping cannot be undone from here, so a guess is not good enough."""
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    server = _FakeServer(433.92)
+    coordinator = _managed_coordinator(hass, entry, initial=868.3)
+    server.connect(coordinator)
+
+    server.answers = False
+    await coordinator._on_connect()
+    assert server.frequencies == [433920000]
+    assert coordinator._initial_freq_seeded is False
+
+    # Once it answers, the setup choice applies, and so does everything else.
+    server.answers = True
+    await coordinator._on_connect()
+    assert server.frequencies == [868300000]
+    assert coordinator.is_managed(KEY_SAMPLE_RATE)
+
+    # An old answer is no answer: the server may have been set to hop since.
+    server.configured = [433920000, 915000000]
+    server.restart()
+    server.answers = False
+    await coordinator._on_connect()
+    assert server.frequencies == [433920000, 915000000]
+
+
+async def test_a_single_frequency_still_survives_a_server_restart(
+    hass, receiver_entry_builder
+):
+    """The setup choice is applied again when rtl_433 forgets it."""
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    server = _FakeServer(433.92)
+    coordinator = _managed_coordinator(hass, entry, initial=868.3)
+    server.connect(coordinator)
+    await coordinator._on_connect()
+    server.restart()
+
+    await coordinator._on_connect()
+
+    assert server.frequencies == [868300000]
+
+
 def test_adoption_cmd_down_adopts_nothing(hass, coordinator, aioclient_mock):
     """An empty meta (/cmd hidden) adopts nothing, issues nothing, never raises."""
     # The full connect path: getters all 500 -> meta stays empty.
@@ -365,6 +526,7 @@ def test_enforcement_replays_all_managed_on_each_connect(
     _mock_setters(aioclient_mock)
     coordinator._client.connected = True
     coordinator._was_connected = True  # already past the connect edge
+    coordinator._client.meta = dict(_META_SINGLE)
     # Seed desired state directly (as adoption / the Store would).
     coordinator._desired = {
         "center_frequency": 433.92,
@@ -421,7 +583,8 @@ def test_enforce_all_reconciles_meta_and_emits(hass, coordinator, aioclient_mock
     coordinator._client.connected = True
     coordinator._was_connected = True  # already past the connect edge
     coordinator._client.meta = {
-        "center_frequency": 433920000
+        "center_frequency": 433920000,
+        "frequencies": [433920000],
     }  # stale connect-time snapshot
     coordinator._desired = {"center_frequency": 915.0}
     coordinator._managed = {"center_frequency"}

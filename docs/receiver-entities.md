@@ -121,7 +121,8 @@ does not provide an entity for editing the frequency list.
 On first connect, Home Assistant adopts the server's current settings into its
 desired state. It then re-applies managed settings on every reconnect so values
 survive rtl_433 restarts. If an initial frequency was configured during setup,
-that value is applied once and takes priority over the adopted frequency.
+that value is applied once and takes priority over the adopted frequency. It is
+not applied to a server that hops between frequencies.
 
 Once managed, change these settings in Home Assistant rather than editing the
 rtl_433 config directly. Home Assistant is the authority and will re-apply its
@@ -140,8 +141,9 @@ To pick up direct rtl_433 config edits:
 ### Requirements and Caveats
 
 - The `/cmd` endpoint must be reachable at the server root.
-- Hopping setups keep center frequency unmanaged so Home Assistant never pins a
-  radio to one frequency.
+- Home Assistant never sends a center frequency to a server that hops between
+  frequencies, because that would stop the hopping. If an earlier version stopped
+  it, restart rtl_433 after updating.
 - The frequency list itself can only be set in the rtl_433 config.
 - Multi-stage gain strings are not supported by the single gain control.
 - Retuning does not widen the sample rate automatically; high-frequency bands may

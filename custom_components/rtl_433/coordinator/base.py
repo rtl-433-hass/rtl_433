@@ -822,18 +822,23 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         the transport but not this policy, so it is driven here off the connect
         edge. A best-effort ``refresh_meta`` first guarantees ``self.meta`` is
         populated for first-connect adoption — the connect-edge ``on_hub_update``
-        can fire before the client's own post-connect refresh lands. Every step is
+        fires before the client's own post-connect refresh lands.
+
+        It runs on every reconnect too, and the previous ``frequencies`` are
+        forgotten first. The client keeps ``meta`` across a drop, but rtl_433 may
+        have restarted with a config that hops, and a frequency sent on the old
+        answer would end that (``_SdrSettingsMixin._hopping``). Every step is
         best-effort and swallows its own ``/cmd`` errors, so nothing here can break
         the event stream.
         """
         if not self.manage_settings:
             return
-        # The library client runs its own post-connect ``refresh_meta``; only
-        # fetch here when ``meta`` is still empty (first connect, before that
-        # refresh lands) so adoption has data. Avoids a duplicate ``/cmd`` GET on
-        # every reconnect.
-        if not self._client.meta:
-            await self._client.refresh_meta()
+        self._client.meta = {
+            key: value
+            for key, value in self._client.meta.items()
+            if key != "frequencies"
+        }
+        await self._client.refresh_meta()
         try:
             await self._seed_desired_on_first_connect()
             await self._enforce_all()
