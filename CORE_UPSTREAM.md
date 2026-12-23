@@ -111,7 +111,8 @@ above before touching any of them upstream.
 | `calibration.py` | HACS-only | |
 | `adoption.py` | HACS-only — location-scoped adopt / ignore / un-ignore | |
 | `websocket_api.py` + `frontend/rtl_433-panel.js` | HACS-only — admin-gated panel support; not a public API | |
-| `device_replace.py` | HACS-only — the only sanctioned in-place re-key (device_key change, receiver consolidation) | |
+| `device_replace.py` | HACS-only — the only sanctioned in-place re-key of one device (device_key change) | |
+| `location_merge.py` | HACS-only — merges one location into another; writes `entry.data["merged_locations"]` (contract §4) | |
 | device-library YAML (per-domain: `temperature`, `humidity_moisture`, `pressure`, `rain`, `wind`, `air_quality`, `light_uv`, `power_electrical`, `binary_states`, `events`, `misc`, `_skip_keys`) | in `pyrtl_433` (`pyrtl_433.library`, shipped as package data) | pyrtl_433 0.3.0 |
 | `library.py` (HA-side load/merge + `hass.data` cache over `pyrtl_433.library`) | HACS-only | |
 | descriptor loader / override / transform layer | in `pyrtl_433` (`pyrtl_433.library`) | pyrtl_433 0.3.0 |
@@ -134,8 +135,8 @@ Notes:
 - `migration.py` follows once the core config-entry shape is fixed and needs versioning. It
   stays HACS-only through PR1: core does not have to *perform* the v2 → v3 conversion, but
   PR1 must accept its output (the `> 3` guard and the revision-2 templates).
-- The union model's own modules (`aggregator.py`, `adoption.py`, `device_replace.py`, the
-  WebSocket/panel pair) are HACS-only and sit after the Gold refinement layer below. PR1 is
+- The union model's own modules (`aggregator.py`, `adoption.py`, `device_replace.py`,
+  `location_merge.py`, the WebSocket/panel pair) are HACS-only and sit after the Gold refinement layer below. PR1 is
   unaffected by their absence: a single-receiver location produces exactly the revision-2
   identity formats with no aggregator in the picture, which is what makes shipping the new
   templates in a minimal slice possible at all.
@@ -185,8 +186,8 @@ the domain/coordinator established by PR1.
 > (`calibration`, `library.py`, user mapping overrides, `options_flow`, `receiver_settings`,
 > `sdr_settings`). `receiver_settings`/`sdr_settings` are listed last as tracked line items
 > even though their supporting code lands with the `number`/`select`/`switch` control PRs.
-> The union-model modules (`aggregator.py`, `adoption.py`, `device_replace.py`, the
-> WebSocket API and the panel) are not in this sequence yet: they are the multi-receiver
+> The union-model modules (`aggregator.py`, `adoption.py`, `device_replace.py`,
+> `location_merge.py`, the WebSocket API and the panel) are not in this sequence yet: they are the multi-receiver
 > half of the location model, and core only needs them once a core-side location can hold
 > more than one receiver.
 

@@ -25,7 +25,7 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 
 from .calibration import normalize_calibration
 from .const import (
@@ -34,6 +34,7 @@ from .const import (
     CONF_HOST,
     CONF_IGNORED_DEVICES,
     CONF_MANAGE_SETTINGS,
+    CONF_MERGED_LOCATIONS,
     CONF_PATH,
     CONF_PORT,
     DEFAULT_AVAILABILITY_TIMEOUT,
@@ -141,7 +142,9 @@ def _receiver_manage_settings(
     and reconfigure flows. The location's options are still consulted first
     because the options flow writes a location-wide value there; until that
     surface is re-scoped it remains the override, so an existing "manage
-    settings: off" keeps meaning what it did.
+    settings: off" keeps meaning what it did. Every surface that stores one
+    receiver's answer retires that override first
+    (:func:`async_retire_shared_manage_settings`).
 
     Omitting ``subentry`` asks for the location's first receiver, which is what a
     form that still shows one toggle for the whole location means by it.
@@ -154,6 +157,50 @@ def _receiver_manage_settings(
             return DEFAULT_MANAGE_SETTINGS
         subentry = first[0]
     return bool(subentry.data.get(CONF_MANAGE_SETTINGS, DEFAULT_MANAGE_SETTINGS))
+
+
+def with_own_manage_settings(entry: ConfigEntry) -> dict[str, dict[str, Any]]:
+    """Return every receiver's data with its effective manage-radio toggle in it.
+
+    Keyed by receiver id. What the location's options say is written onto each
+    receiver even where it already stores an answer, because until now that
+    stored answer was not the one in force.
+    """
+    return {
+        subentry.subentry_id: {
+            **subentry.data,
+            CONF_MANAGE_SETTINGS: _receiver_manage_settings(entry, subentry),
+        }
+        for subentry in receiver_subentries(entry)
+    }
+
+
+@callback
+def async_retire_shared_manage_settings(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Replace a location-wide manage-radio toggle with one per receiver.
+
+    A toggle in ``entry.options`` overrides every receiver's own, including one
+    added later. A receiver the user asked Home Assistant to leave alone would
+    then have its radio controlled anyway, so this runs before anything stores an
+    answer for a single receiver. No receiver's effective setting changes.
+    """
+    if CONF_MANAGE_SETTINGS not in entry.options:
+        return
+    owned = with_own_manage_settings(entry)
+    for subentry in receiver_subentries(entry):
+        hass.config_entries.async_update_subentry(
+            entry, subentry, data=owned[subentry.subentry_id]
+        )
+    options = dict(entry.options)
+    del options[CONF_MANAGE_SETTINGS]
+    hass.config_entries.async_update_entry(entry, options=options)
+
+
+def merged_locations(entry: ConfigEntry) -> dict[str, list[str]]:
+    """Return the locations merged into this one, as ``{entry_id: [receiver_id]}``."""
+    return entry.data.get(CONF_MERGED_LOCATIONS, {})
 
 
 def _receiver_connection(subentry: ConfigSubentry) -> tuple[Any, ...]:
@@ -201,10 +248,9 @@ def _location_adopted_devices(entry: ConfigEntry) -> set[str]:
 
     Adoption and ignoring are both decisions about a *sensor*, so both lists live
     on the location entry -- and normally they are disjoint, because the approval
-    surfaces refuse to ignore a device that is already adopted. A deliberate
-    consolidation is where they can meet: folding a second receiver's install
-    into this location unions both lists, and a device one of them added while
-    the other explicitly hid it lands on both.
+    surfaces refuse to ignore a device that is already adopted. Merging two
+    locations keeps them disjoint too: a device one location uses and the other
+    ignores stays in use (:func:`~.location_merge.plan_location_merge`).
 
     The tie goes to ``ignored``. Hiding a device is the more specific statement
     and the more conservative outcome -- a sensor the user said they did not want

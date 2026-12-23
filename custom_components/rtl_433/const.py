@@ -141,9 +141,9 @@ def receiver_identity(entry_id: str, receiver_id: str) -> str:
     it apart from a device-scoped ``f"{scope}:{device_key}"`` without knowing
     which ids are entry ids and which are subentry ids.
 
-    The location entry id leads because a receiver only exists inside a location:
-    moving a receiver between locations is a new subentry, never a re-label of
-    this string.
+    The location entry id leads because a receiver only exists inside a location.
+    Only merging one location into another replaces it, for all of that
+    location's receivers together (``location_merge.py``).
     """
     return f"{entry_id}:{RECEIVER_SEGMENT}:{receiver_id}"
 
@@ -182,6 +182,11 @@ DEVICE_CALIBRATION: Final = "calibration"
 # block, and an optional ``skip_keys`` list) edited via the options flow and
 # merged over the shipped library at setup.
 CONF_USER_MAPPINGS: Final = "user_mappings"
+# The locations that were merged into this one, as ``{entry_id: [receiver_id]}``:
+# the id each one's registry rows were stored under, and the receivers it had.
+# Kept for good, because Home Assistant may start again with registries saved
+# before the merge (see ``location_merge.py``).
+CONF_MERGED_LOCATIONS: Final = "merged_locations"
 # Sub-keys inside the calibration record.
 CALIBRATION_COMMODITY: Final = "commodity"  # one of CALIBRATION_COMMODITIES
 CALIBRATION_UNIT: Final = "unit"  # an HA-convertible unit for the commodity
@@ -232,6 +237,9 @@ DATA_ENTRY_LIBRARY: Final = "_entry_library"
 # entry id rather than by a receiver, because the union is the one piece of
 # runtime state that is explicitly *not* per receiver.
 DATA_AGGREGATOR: Final = "_aggregator"
+# Key under ``hass.data[DOMAIN]`` holding the lock that lets one location merge
+# run at a time.
+DATA_MERGE_LOCK: Final = "_merge_lock"
 # Key under ``hass.data[DOMAIN]`` holding the tables Home Assistant describes its
 # own entities with: each platform's ``icons.json`` device-class map, and its
 # ``entity_component`` strings (names, and a binary entity's on/off words).

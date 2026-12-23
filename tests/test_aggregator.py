@@ -32,8 +32,8 @@ tests pin what the integration does with that:
   replay / backlog gate applied before the merge and the candidate cap applied
   after it; and
 * **location-scoped adoption** -- adopting or ignoring a device once applies to
-  every receiver in the location, and ``ignored`` wins if a consolidation ever
-  puts a key on both lists.
+  every receiver in the location, and ``ignored`` wins if a key is ever on both
+  lists.
 
 Frames are fed straight into each receiver's client (``_process_event``), the
 same seam the rest of the suite uses, with an explicit ``time`` because the
@@ -2182,8 +2182,7 @@ async def test_ignore_reads_both_halves_of_the_locations_adopted_answer(hass):
 async def test_both_lists_reach_every_receiver_of_the_location(hass):
     """Adopted and ignored are the location's, so both receivers start from them.
 
-    This is the union half of a deliberate consolidation: folding a second
-    receiver in gives it the same approvals and the same ignore list as the
+    A second receiver gets the same approvals and the same ignore list as the
     first, rather than a private copy it would have to be taught again.
     """
     location = await _setup_two_receivers(hass, ignored_devices=[_CANDIDATE_KEY])
@@ -2193,14 +2192,13 @@ async def test_both_lists_reach_every_receiver_of_the_location(hass):
         assert coordinator.ignored == {_CANDIDATE_KEY}
 
 
-async def test_ignored_wins_when_a_consolidation_puts_a_key_on_both_lists(hass):
+async def test_ignored_wins_when_a_key_is_on_both_lists(hass):
     """A device the user explicitly hid stays hidden, even if it was also added.
 
-    The two lists are normally disjoint -- the approval surfaces refuse to ignore
-    an adopted device -- so this is the consolidation case: merging two installs
-    into one location unions both lists and a device one of them added while the
-    other hid it lands on both. The conservative answer wins, and un-ignoring is
-    how the user changes their mind.
+    The two lists are normally disjoint: the approval surfaces refuse to ignore an
+    adopted device, and merging two locations keeps such a device in use. If a key
+    is on both anyway, the conservative answer wins, and un-ignoring is how the
+    user changes their mind.
     """
     location = await _setup_two_receivers(hass, ignored_devices=[_DEVICE_KEY])
     attic, garage = _coordinators(hass, location)
@@ -2220,9 +2218,8 @@ async def test_ignored_wins_when_a_consolidation_puts_a_key_on_both_lists(hass):
 async def test_ignoring_a_key_that_is_also_adopted_takes_effect_without_a_reload(hass):
     """The same rule applies live, when the stored lists change under a reload.
 
-    A consolidation writes the union into ``entry.data``; the update listener is
-    what makes the losing half stop reaching Home Assistant now rather than at
-    the next restart.
+    The update listener is what makes the device stop reaching Home Assistant now
+    rather than at the next restart.
     """
     location = await _setup_two_receivers(hass)
     attic, garage = _coordinators(hass, location)

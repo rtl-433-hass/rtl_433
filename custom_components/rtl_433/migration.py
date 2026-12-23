@@ -77,7 +77,7 @@ from .const import (
 )
 from .coordinator._sdr import _SdrStore
 from .library import _async_load_library, _merge_entry_library
-from .receiver_settings import receiver_subentries
+from .receiver_settings import merged_locations, receiver_subentries
 
 # The 0.1.0 per-device config entries stored the set of observed mapped field
 # keys under this literal options key. It is intentionally *not* exported from
@@ -497,7 +497,11 @@ def _rekey_entity(
 
 
 def _migrate_receiver_control_unique_ids(
-    entry: ConfigEntry, receiver_id: str, entity_registry: er.EntityRegistry
+    entry: ConfigEntry,
+    receiver_id: str,
+    entity_registry: er.EntityRegistry,
+    *,
+    location_id: str | None = None,
 ) -> None:
     """Re-key this entry's ``:hub:`` entities onto the receiver-scoped template.
 
@@ -522,9 +526,13 @@ def _migrate_receiver_control_unique_ids(
     when it holds a ``hub`` key the sweep does nothing rather than mangling the
     user's sensor.
 
+    ``location_id`` names the location the rows are stored under when that is not
+    ``entry`` itself, but one that was merged into it.
+
     Idempotent: a re-run finds no ``:hub:`` rows left, because the rewritten ids
     carry the ``receiver`` marker instead.
     """
+    location_id = location_id or entry.entry_id
     if _LEGACY_RECEIVER_SEGMENT in entry.data.get(CONF_DEVICES, {}):
         LOGGER.warning(
             "Not re-keying the receiver controls of %s: it has adopted a device "
@@ -535,11 +543,9 @@ def _migrate_receiver_control_unique_ids(
         )
         return
 
-    old_prefix = f"{entry.entry_id}:{_LEGACY_RECEIVER_SEGMENT}:"
-    new_prefix = f"{receiver_identity(entry.entry_id, receiver_id)}:"
-    for regent in list(
-        er.async_entries_for_config_entry(entity_registry, entry.entry_id)
-    ):
+    old_prefix = f"{location_id}:{_LEGACY_RECEIVER_SEGMENT}:"
+    new_prefix = f"{receiver_identity(location_id, receiver_id)}:"
+    for regent in list(er.async_entries_for_config_entry(entity_registry, location_id)):
         if not regent.unique_id.startswith(old_prefix):
             continue
         # Sliced by ``len(old_prefix)`` rather than split on ":" so the suffix is
@@ -590,6 +596,7 @@ def _migrate_link_field_unique_ids(
     registry: Registry,
     *,
     from_v2: bool = True,
+    location_id: str | None = None,
 ) -> None:
     """Give this entry's ``rssi`` / ``snr`` / ``last_seen`` rows a receiver segment.
 
@@ -624,12 +631,13 @@ def _migrate_link_field_unique_ids(
     are built from, which is what a schema migration is, and the only place a
     version bump can do it is here.
 
+    ``location_id`` is as in :func:`_migrate_receiver_control_unique_ids`.
+
     Idempotent: a re-run sees four segments and skips every row.
     """
-    prefix = f"{entry.entry_id}:"
-    for regent in list(
-        er.async_entries_for_config_entry(entity_registry, entry.entry_id)
-    ):
+    location_id = location_id or entry.entry_id
+    prefix = f"{location_id}:"
+    for regent in list(er.async_entries_for_config_entry(entity_registry, location_id)):
         if not regent.unique_id.startswith(prefix):
             continue
         parts = regent.unique_id.split(":")
@@ -662,17 +670,44 @@ def _recover_unsaved_rekey(
     only receiver is the one the upgrade created: that receiver owns every v2
     row, whereas one created new, or whose receivers have changed since, may
     hold rows this has no business re-keying.
+
+    A location that others were merged into is judged by the receivers it had
+    itself, and each of the others by theirs. Their rows are still stored under
+    their own ids if the registry predates the merge, and this has to run before
+    :func:`~.location_merge.async_finish_merges` moves them. Once they have been
+    moved, a v2 row here may be a leftover from one of them, so this location's
+    own rows are no longer looked at.
     """
-    receiver_id = migrated_receiver_id(entry.entry_id)
-    if [item.subentry_id for item in receiver_subentries(entry)] != [receiver_id]:
-        return
-    # A device keyed ``hub`` makes the controls unrecognizable. The migration
-    # has already said so, and it does not need repeating on every start.
-    if _LEGACY_RECEIVER_SEGMENT not in entry.data.get(CONF_DEVICES, {}):
-        _migrate_receiver_control_unique_ids(entry, receiver_id, entity_registry)
-    _migrate_link_field_unique_ids(
-        entry, receiver_id, entity_registry, registry, from_v2=False
-    )
+    merged = merged_locations(entry)
+    moved = {receiver_id for receivers in merged.values() for receiver_id in receivers}
+    origins = dict(merged)
+    if not any(
+        moved.intersection(row.unique_id.split(":"))
+        for row in er.async_entries_for_config_entry(entity_registry, entry.entry_id)
+    ):
+        origins[entry.entry_id] = [
+            item.subentry_id
+            for item in receiver_subentries(entry)
+            if item.subentry_id not in moved
+        ]
+    for location_id, receivers in origins.items():
+        receiver_id = migrated_receiver_id(location_id)
+        if receivers != [receiver_id]:
+            continue
+        # A device keyed ``hub`` makes the controls unrecognizable. The migration
+        # has already said so, and it does not need repeating on every start.
+        if _LEGACY_RECEIVER_SEGMENT not in entry.data.get(CONF_DEVICES, {}):
+            _migrate_receiver_control_unique_ids(
+                entry, receiver_id, entity_registry, location_id=location_id
+            )
+        _migrate_link_field_unique_ids(
+            entry,
+            receiver_id,
+            entity_registry,
+            registry,
+            from_v2=False,
+            location_id=location_id,
+        )
 
 
 def _migrate_entry_to_location(hass: HomeAssistant, entry: ConfigEntry) -> str:
@@ -694,7 +729,7 @@ def _migrate_entry_to_location(hass: HomeAssistant, entry: ConfigEntry) -> str:
     identifier. Folding two entries into one location would instead force two
     histories onto one unique_id, and the integration cannot know which of a
     user's separate entries are co-located. A user who wants that opts in later
-    (see :func:`~custom_components.rtl_433.device_replace.async_consolidate_location`).
+    (see :func:`~custom_components.rtl_433.location_merge.async_consolidate_location`).
 
     The connection keys move onto the subentry and the server identity becomes
     the subentry's ``unique_id``, because both describe the server; the location

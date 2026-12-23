@@ -17,7 +17,8 @@ location is a name the user chose and has no intrinsic hardware identity.
 - **Receiver subentry flow** (:class:`ReceiverSubentryFlowHandler`): the same
   endpoint form, used to add a second receiver to an existing location
   (``async_step_user``) or to re-point one in place (``async_step_reconfigure``)
-  under the dual host:port / stable-radio-id identity scheme.
+  under the dual host:port / stable-radio-id identity scheme. Adding a server
+  that another location has offers to merge the two (``async_step_merge``).
 - **Supervisor discovery** (``async_step_hassio`` / ``async_step_hassio_confirm``
   / ``async_step_hassio_replace``) adopts a discovered server. It defaults to a
   **new location** and offers attaching the receiver to an existing one instead.
@@ -29,12 +30,14 @@ it never starts a coordinator. The coordinator lifecycle is wired elsewhere.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry,
+    ConfigEntryState,
     ConfigFlow,
     ConfigFlowResult,
     ConfigSubentry,
@@ -53,6 +56,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorConfig,
 )
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
+from homeassistant.helpers.translation import async_get_translations
 
 from .const import (
     CONF_DEVICES,
@@ -67,11 +71,23 @@ from .const import (
     DEFAULT_PATH,
     DEFAULT_PORT,
     DOMAIN,
+    LOGGER,
     SUBENTRY_TYPE_RECEIVER,
 )
 from .coordinator import CannotConnect, Rtl433Coordinator
+from .location_merge import (
+    LocationMergeChanged,
+    LocationMergeError,
+    LocationMergePlan,
+    async_consolidate_location,
+    plan_location_merge,
+)
 from .options_flow import Rtl433OptionsFlow
-from .receiver_settings import receiver_subentries
+from .receiver_settings import (
+    _receiver_manage_settings,
+    async_retire_shared_manage_settings,
+    receiver_subentries,
+)
 
 # Whether to dial the server over ``wss://`` instead of ``ws://``.
 CONF_SECURE = "secure"
@@ -169,6 +185,23 @@ def _receiver_by_host_port(
     return None
 
 
+def _locations_with_server(
+    hass: HomeAssistant, host: str, port: int
+) -> list[ConfigEntry]:
+    """Return every location that already has the server at ``host:port``.
+
+    A receiver can be keyed either way: by host:port when added by hand, or by a
+    stable radio id when discovery adopted it.
+    """
+    unique_id = _receiver_unique_id(host, port)
+    return [
+        entry
+        for entry, subentry in _all_receivers(hass)
+        if subentry.unique_id == unique_id
+        or (subentry.data.get(CONF_HOST), subentry.data.get(CONF_PORT)) == (host, port)
+    ]
+
+
 async def _async_drop_receiver(
     hass: HomeAssistant, entry: ConfigEntry, subentry: ConfigSubentry
 ) -> None:
@@ -253,7 +286,7 @@ STEP_USER_SCHEMA = vol.Schema(
 )
 
 
-def _reconfigure_schema(subentry: ConfigSubentry) -> vol.Schema:
+def _reconfigure_schema(entry: ConfigEntry, subentry: ConfigSubentry) -> vol.Schema:
     """Build the reconfigure form schema pre-filled from the subentry's data.
 
     Mirrors the connection subset of :data:`STEP_USER_SCHEMA` plus the
@@ -275,11 +308,105 @@ def _reconfigure_schema(subentry: ConfigSubentry) -> vol.Schema:
             vol.Optional(CONF_SECURE, default=data.get(CONF_SECURE, False)): bool,
             vol.Optional(
                 CONF_MANAGE_SETTINGS,
-                default=data.get(CONF_MANAGE_SETTINGS, DEFAULT_MANAGE_SETTINGS),
+                default=_receiver_manage_settings(entry, subentry),
             ): bool,
         }
     )
     return vol.Schema(fields)
+
+
+# How many entities or devices the merge confirmation lists by name.
+_MERGE_LIST_LIMIT = 20
+
+
+def _names_apart(source: ConfigEntry, target: ConfigEntry) -> tuple[str, str]:
+    """Return the two locations' titles, with addresses if the titles are equal.
+
+    A title defaults to the host, so two servers on one computer get the same
+    one, and a merge described with it would not say which location goes away.
+    """
+    if source.title != target.title:
+        return source.title, target.title
+
+    def _with_addresses(entry: ConfigEntry) -> str:
+        addresses = ", ".join(
+            f"{item.data.get(CONF_HOST)}:{item.data.get(CONF_PORT)}"
+            for item in receiver_subentries(entry)
+        )
+        return f"{entry.title} [{addresses}]"
+
+    return _with_addresses(source), _with_addresses(target)
+
+
+async def _async_merge_placeholders(
+    hass: HomeAssistant,
+    source: ConfigEntry,
+    target: ConfigEntry,
+    plan: LocationMergePlan,
+) -> dict[str, str]:
+    """Describe a merge in the words of ``translations/en.json``.
+
+    A form has one fixed description, and most of what there is to say about a
+    merge applies only to some, so those parts are separate strings. They are in
+    the ``common`` section, which Home Assistant does not send to the browser, so
+    they are looked up here in the language of the server.
+    """
+    strings = await async_get_translations(
+        hass, hass.config.language, "common", {DOMAIN}
+    )
+    source_name, target_name = _names_apart(source, target)
+
+    def _text(key: str, **placeholders: str | int) -> str:
+        return strings[f"component.{DOMAIN}.common.{key}"].format(
+            source=source_name, target=target_name, **placeholders
+        )
+
+    def _list(items: tuple[str, ...]) -> str:
+        lines = [f"- `{item}`" for item in items[:_MERGE_LIST_LIMIT]]
+        if len(items) > _MERGE_LIST_LIMIT:
+            lines.append(f"- {_text('merge_more', count=len(items) - len(lines))}")
+        return "\n".join(lines)
+
+    def _timeout(value: int | None) -> str:
+        if value is None:
+            return _text("merge_timeout_by_type")
+        if value == 0:
+            return _text("merge_timeout_never")
+        return _text("merge_timeout_seconds", seconds=value)
+
+    if plan.removed_entities:
+        removed = _text(
+            "merge_removed",
+            count=len(plan.removed_entities),
+            entities=_list(plan.removed_entities),
+        )
+    else:
+        removed = _text("merge_nothing_removed")
+
+    changes: list[str] = []
+    if plan.shared_devices:
+        changes.append(_text("merge_shared_devices"))
+    if plan.timeout is not None:
+        old, new = plan.timeout
+        changes.append(_text("merge_timeout", old=_timeout(old), new=_timeout(new)))
+    if plan.mappings:
+        changes.append(_text("merge_mappings", fields=", ".join(plan.mappings)))
+    if plan.kept_in_use:
+        changes.append(_text("merge_kept_in_use", devices=", ".join(plan.kept_in_use)))
+    if plan.source_disabled:
+        changes.append(_text("merge_source_disabled"))
+    if changes:
+        changes = [_text("merge_changes"), "", *(f"- {change}" for change in changes)]
+
+    return {
+        "source": source_name,
+        "target": target_name,
+        "receivers": ", ".join(plan.receivers),
+        "moved": str(plan.moved_devices),
+        "shared": str(plan.shared_devices),
+        "removed": removed,
+        "changes": "\n".join(changes),
+    }
 
 
 class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
@@ -289,7 +416,16 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
     union: both servers then feed the same location entry, which is what lets
     their views of one sensor be merged. Adding a whole new location stays
     available for a genuinely distant site, where merging would be wrong.
+
+    Entering a server that another location already has offers to merge that
+    location into this one.
     """
+
+    def __init__(self) -> None:
+        """Start with no merge under way."""
+        self._user_input: dict[str, Any] = {}
+        self._merge_source_id = ""
+        self._merge_plan: LocationMergePlan | None = None
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -304,6 +440,16 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
             secure: bool = user_input[CONF_SECURE]
             manage_settings: bool = user_input[CONF_MANAGE_SETTINGS]
 
+            # Decided before connecting, because a location whose server is off
+            # can still be merged.
+            locations = _locations_with_server(self.hass, host, port)
+            if self._get_entry() in locations:
+                return self.async_abort(reason="already_configured")
+            if locations:
+                self._user_input = user_input
+                self._merge_source_id = locations[0].entry_id
+                return await self.async_step_merge()
+
             try:
                 await Rtl433Coordinator.validate_connection(
                     self.hass, host, port, path, secure=secure
@@ -311,19 +457,10 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
-                unique_id = _receiver_unique_id(host, port)
-                # Two guards, because a receiver can be keyed either way: by
-                # host:port when added by hand, or by a stable radio id when
-                # discovery adopted it. Either match means this server is already
-                # configured somewhere.
-                if (
-                    _receiver_by_host_port(self.hass, host, port) is not None
-                    or _receiver_by_unique_id(self.hass, unique_id) is not None
-                ):
-                    return self.async_abort(reason="already_configured")
+                async_retire_shared_manage_settings(self.hass, self._get_entry())
                 return self.async_create_entry(
                     title=_receiver_title(host),
-                    unique_id=unique_id,
+                    unique_id=_receiver_unique_id(host, port),
                     data=_receiver_data(
                         host=host,
                         port=port,
@@ -338,6 +475,58 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
             step_id="user",
             data_schema=STEP_USER_SCHEMA,
             errors=errors,
+        )
+
+    async def async_step_merge(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Confirm merging the location that has this server into this one.
+
+        The merge does what the form said or does not happen: it is given the
+        plan that was shown, and the form comes back if that no longer holds.
+        """
+        target = self._get_entry()
+        source = self.hass.config_entries.async_get_entry(self._merge_source_id)
+        if source is None:
+            # Merged or removed in the meantime, so look the server up again.
+            return await self.async_step_user(self._user_input)
+        if target.disabled_by:
+            return self.async_abort(reason="merge_location_disabled")
+
+        errors: dict[str, str] = {}
+        try:
+            plan = await plan_location_merge(self.hass, source, target)
+        except LocationMergeError as err:
+            LOGGER.warning("Cannot merge %s: %s", source.title, err)
+            return self.async_abort(reason="merge_unavailable")
+
+        if user_input is not None:
+            # In a task of its own, because closing the browser must not stop it
+            # half-way.
+            merge = self.hass.async_create_task(
+                async_consolidate_location(self.hass, source, target, self._merge_plan)
+            )
+            try:
+                await asyncio.shield(merge)
+            except LocationMergeChanged as err:
+                plan = err.plan
+                errors["base"] = "merge_changed"
+            except LocationMergeError as err:
+                LOGGER.error("Could not merge %s: %s", source.title, err)
+                return self.async_abort(reason="merge_failed")
+            else:
+                if target.state is not ConfigEntryState.LOADED:
+                    return self.async_abort(reason="locations_merged_not_loaded")
+                return self.async_abort(reason="locations_merged")
+
+        self._merge_plan = plan
+        return self.async_show_form(
+            step_id="merge",
+            data_schema=vol.Schema({}),
+            errors=errors,
+            description_placeholders=await _async_merge_placeholders(
+                self.hass, source, target, plan
+            ),
         )
 
     async def async_step_reconfigure(
@@ -375,6 +564,8 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
+                async_retire_shared_manage_settings(self.hass, entry)
+                subentry = self._get_reconfigure_subentry()
                 conn = {
                     CONF_HOST: host,
                     CONF_PORT: port,
@@ -424,7 +615,7 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
 
         return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_reconfigure_schema(subentry),
+            data_schema=_reconfigure_schema(entry, subentry),
             errors=errors,
         )
 
@@ -705,6 +896,7 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
                 else self.hass.config_entries.async_get_entry(chosen)
             )
             if location is not None:
+                async_retire_shared_manage_settings(self.hass, location)
                 self.hass.config_entries.async_add_subentry(
                     location,
                     ConfigSubentry(

@@ -127,6 +127,7 @@ from .entity import resolve_event_type
 from .receiver_settings import (
     _receiver_ignored_devices,
     _receiver_manage_settings,
+    async_retire_shared_manage_settings,
     receiver_coordinators,
     receiver_subentries,
 )
@@ -1302,9 +1303,9 @@ def ws_set_receiver_settings(
     single ``manage_settings`` in ``entry.options`` that shadows every subentry
     (:func:`~.receiver_settings._receiver_manage_settings`), and the options flow
     still writes it; leaving it in place would make this command store a value
-    that is never read. It is dropped, and first written down onto any receiver
-    that had no value of its own, so every *other* receiver's effective setting
-    is exactly what it was a moment ago and only the named one changes.
+    that is never read. It is dropped, and first written down onto every
+    receiver, so every *other* receiver's effective setting is exactly what it
+    was a moment ago and only the named one changes.
 
     Each write fires the update listener, which reloads the location when a
     toggle actually moved -- the radio control entities appear or disappear, so
@@ -1316,26 +1317,9 @@ def ws_set_receiver_settings(
         return
     entry, subentry = resolved
 
-    if CONF_MANAGE_SETTINGS in entry.options:
-        inherited = bool(entry.options[CONF_MANAGE_SETTINGS])
-        for other in receiver_subentries(entry):
-            if other.subentry_id == subentry.subentry_id:
-                continue
-            if CONF_MANAGE_SETTINGS not in other.data:
-                hass.config_entries.async_update_subentry(
-                    entry,
-                    other,
-                    data={**other.data, CONF_MANAGE_SETTINGS: inherited},
-                )
-        hass.config_entries.async_update_entry(
-            entry,
-            options={
-                key: value
-                for key, value in entry.options.items()
-                if key != CONF_MANAGE_SETTINGS
-            },
-        )
-
+    async_retire_shared_manage_settings(hass, entry)
+    # The call above replaced the stored receivers, so look this one up again.
+    subentry = entry.subentries[subentry.subentry_id]
     hass.config_entries.async_update_subentry(
         entry,
         subentry,

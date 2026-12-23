@@ -57,8 +57,8 @@ be added twice.
 
 A second rtl_433 server covering the same place belongs in the **same location**
 as the first, not in a second integration entry. On **Settings → Devices &
-Services → rtl_433**, use the location's **Add a receiver** control and fill in
-the same connection fields as above.
+Services → rtl_433**, select **Add a receiver**, choose the location if you have
+more than one, and fill in the same connection fields as above.
 
 Sensors received by both servers appear as one Home Assistant device with one
 set of entities. Either receiver can update the device. See
@@ -78,6 +78,49 @@ What is shared, and what is not:
 
 Use a **second location** for a separate site whose receivers cannot receive the
 same transmitters. Devices never merge across locations.
+
+### Combining Two Locations
+
+If you had more than one rtl_433 server before locations existed, each became a
+location of its own when you updated. Combine those that cover the same place:
+
+1. Make a [backup](https://www.home-assistant.io/common-tasks/general/#backups)
+   of Home Assistant. Combining locations can't be undone.
+2. Choose the location to keep. When both have the same device, its entities
+   stay, with their history.
+3. On **Settings → Devices & Services → rtl_433**, select **Add a receiver** and
+   choose the location to keep. If two servers run on the same computer, their
+   locations may have the same name. Rename one first, so you can tell them apart.
+4. Enter the host and port of the other location's server. The server can be off.
+5. Read the confirmation, then select **Merge locations**. Closing it changes
+   nothing.
+
+Everything in the other location moves to the one you keep, and the other
+location is then removed.
+
+- **Devices only the other location had** keep their entity IDs, history, names,
+  areas and settings.
+- **Devices both locations had** keep the entities, name, area and settings of the
+  location you keep. The other location's copies are removed with their history,
+  and the confirmation lists them. Afterwards, a notice under **Settings → System
+  → Repairs** has the full list, to help you find the automations and dashboards
+  that used them. Per-receiver **RSSI**, **SNR** and **Last seen** entities are
+  not duplicates, and all of them stay.
+- **Automations based on a device** rather than an entity have to be changed if
+  they used the other location's copy of a device that both had.
+- **Each receiver keeps its own radio settings**, including whether Home Assistant
+  manages its radio.
+- **Default availability timeout:** the location you keep decides, also for the
+  devices that move.
+- **Mapping overrides** are combined. Where they differ, those of the location you
+  keep apply. If the other location's override would change an entity that the
+  location you keep already has, it is left out.
+- **Ignored devices** are combined. A device that is ignored in one location and
+  used in the other stays in use.
+
+If Home Assistant stops while locations are being combined, it finishes the next
+time it starts. If a location has more than one server, all of them move, whichever
+one you enter.
 
 ### Removing a Receiver
 

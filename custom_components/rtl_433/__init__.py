@@ -70,7 +70,7 @@ from homeassistant.components import panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import ConfigEntryError
+from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -98,10 +98,14 @@ from .const import (
 )
 from .coordinator import Rtl433Coordinator
 from .library import _async_load_library, _merge_entry_library
+from .location_merge import (
+    async_finish_merges,
+    async_remove_merged_location,
+    merge_target,
+)
 from .migration import (
     _cleanup_phantom_unknown_device,
     _migrate_motion_event_to_binary_sensor,
-    _recover_unsaved_rekey,
     async_migrate_entry,
 )
 from .receiver_settings import (
@@ -399,8 +403,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # working location with a panel nobody can reach.
     await _async_register_panel(hass)
 
-    subentries = receiver_subentries(entry)
-    if not subentries:
+    # What is left of a location being merged into another belongs to that one.
+    # Setting this one up would create its entities again.
+    if (target := merge_target(hass, entry)) is not None:
+        raise ConfigEntryError(
+            f"{entry.title} is being merged into {target.title}, which removes it "
+            "the next time it loads"
+        )
+
+    if not receiver_subentries(entry):
         raise ConfigEntryError(
             f"{entry.title} has no receiver: it predates the location/receiver "
             "model and has not been migrated"
@@ -414,6 +425,22 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry_registry,
         entry_skip_keys,
     )
+    # Before anything creates an entity: a merge that was interrupted, or that the
+    # registries were not saved after, still has entities to move here.
+    try:
+        merged = async_finish_merges(hass, entry, entry_registry)
+    except Exception as err:
+        # Loading now would create the ones that have not moved a second time.
+        LOGGER.exception("Could not finish merging into %s", entry.title)
+        raise ConfigEntryNotReady(
+            f"Could not finish merging another location into {entry.title}: {err}"
+        ) from err
+    for source_id in merged:
+        # Not awaited, because removing it can wait for its own setup to end.
+        hass.async_create_task(async_remove_merged_location(hass, source_id))
+    # Read after that, as it may have added receivers.
+    subentries = receiver_subentries(entry)
+
     # Field keys whose presence marks a device as event-driven (never-expire
     # availability). Derived from this entry's merged library so the
     # classification follows the shipped library plus any user mappings; a reload
@@ -463,7 +490,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return DEFAULT_MOTION_CLEAR_DELAY
 
     device_registry = dr.async_get(hass)
-    _recover_unsaved_rekey(entry, er.async_get(hass), entry_registry)
     _cleanup_phantom_unknown_device(hass, entry, device_registry)
     _migrate_motion_event_to_binary_sensor(hass, entry, er.async_get(hass))
 
@@ -506,6 +532,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    repairs.async_clear_merged_location_not_loaded(hass, entry)
     return True
 
 
@@ -572,10 +599,9 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
     ignored = set(_receiver_ignored_devices(entry))
     for coordinator in coordinators.values():
         coordinator.ignored = set(ignored)
-        # Ignored wins a conflict, live as well as at setup: a key that has
-        # landed on both lists (only a deliberate consolidation can do that --
-        # see ``_location_adopted_devices``) must stop reaching Home Assistant
-        # now, not at the next restart.
+        # Ignored wins a conflict, live as well as at setup (see
+        # ``_location_adopted_devices``): a key on both lists must stop reaching
+        # Home Assistant now, not at the next restart.
         coordinator.adopted -= ignored
 
     stored = {subentry.subentry_id for subentry in receiver_subentries(entry)}
