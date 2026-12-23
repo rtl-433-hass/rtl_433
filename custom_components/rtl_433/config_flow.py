@@ -478,10 +478,13 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             server = await self._async_new_server(user_input, errors)
             if server is not None:
+                # A name the user chose stays; a generated one names the old server.
+                generated = entry.title.startswith("rtl_433 (")
+                title = server["title"] if generated else entry.title
                 receiver = ConfigSubentry(
                     subentry_type=SUBENTRY_TYPE_RECEIVER,
                     subentry_id=_deleted_receiver_id(self.hass, entry) or ulid_now(),
-                    title=server["title"],
+                    title=title,
                     unique_id=server["unique_id"],
                     data=MappingProxyType(server["data"]),
                 )
@@ -489,7 +492,7 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
                 # the deleted receiver would override this one.
                 self.hass.config_entries.async_update_entry(
                     entry,
-                    title=server["title"],
+                    title=title,
                     options={
                         key: value
                         for key, value in entry.options.items()

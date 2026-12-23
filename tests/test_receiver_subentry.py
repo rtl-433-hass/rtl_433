@@ -119,6 +119,11 @@ async def test_only_the_receivers_own_entities_belong_to_it(hass, location):
     assert link_unique_id(location, DEVICE_KEY, "last_seen") in others
 
     assert _device(hass, location, receiver_scope(location)).config_subentry_id == rid
+    assert _device(hass, location, location.entry_id).name == location.title
+    assert (
+        _device(hass, location, receiver_scope(location)).name
+        == receiver_subentry(location).title
+    )
     nested = _device(hass, location, f"{location.entry_id}:{DEVICE_KEY}")
     assert nested.config_subentry_id is None
 
@@ -262,6 +267,30 @@ async def test_the_reconnect_form_decides_who_manages_the_radio(hass, location):
     assert location.state is ConfigEntryState.LOADED
     assert hass.data[DOMAIN][location.entry_id].manage_settings is False
     assert location.options == {"availability_timeout": 900}
+
+
+async def test_a_generated_name_follows_the_address(hass, location):
+    """The receiver is named with its location when it moves."""
+    old = "rtl_433 (rtl433.local)"
+    hass.config_entries.async_update_entry(location, title=old)
+    hass.config_entries.async_update_subentry(
+        location, receiver_subentry(location), title=old
+    )
+    await _submit_reconfigure(hass, location, NEW_SERVER)
+    new = "rtl_433 (new.local)"
+    assert (location.title, receiver_subentry(location).title) == (new, new)
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [("Garden shed", "Garden shed"), ("rtl_433 (old.local)", "rtl_433 (new.local)")],
+)
+async def test_reconnecting_keeps_a_chosen_name(hass, location, before, after):
+    """Only a name made from the old address follows the new one."""
+    hass.config_entries.async_update_entry(location, title=before)
+    await _delete_receiver(hass, location)
+    await _submit_reconfigure(hass, location, NEW_SERVER)
+    assert (location.title, receiver_subentry(location).title) == (after, after)
 
 
 async def test_a_leftover_v2_row_does_not_name_the_receiver(
