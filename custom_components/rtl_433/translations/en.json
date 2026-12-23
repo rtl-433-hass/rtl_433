@@ -153,7 +153,7 @@
       },
       "mappings": {
         "title": "Device mappings",
-        "description": "Add or correct this receiver's device-library mappings as YAML, using the same schema as the shipped library. See [how to write mappings]({docs_url}) for the format, examples, and how to scope an override to one device model. {problems}",
+        "description": "Add or correct this receiver's device-library mappings as YAML, using the same schema as the shipped library. Only mappings you have saved appear here, not your devices or the shipped library. See [how to write mappings]({docs_url}) for the format, examples, and how to scope an override to one device model. {problems}",
         "data": {
           "user_mappings": "Mappings (YAML)"
         }
@@ -376,7 +376,7 @@
       "receiver_intro": "Settings for this receiver as a whole. Individual devices can override the timeout.",
       "device_intro": "Overrides for one device. Blank means “use the receiver's setting”.",
       "device_empty": "No devices have been added yet. Add one from this page first, and its settings will appear here.",
-      "mappings_intro": "YAML overrides for how this receiver's fields become entities. Clearing the editor removes them all.",
+      "mappings_intro": "YAML overrides for how this receiver's fields become entities. Only overrides you have saved appear here, not your devices or the built-in mappings. Clearing the editor removes your overrides.",
       "documentation": "Documentation",
       "seconds": "seconds",
       "label_with_unit": "{label} ({unit})",

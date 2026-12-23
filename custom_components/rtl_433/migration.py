@@ -280,7 +280,7 @@ async def _enable_last_seen_for_event_driven_devices(
     (``disabled_by != INTEGRATION``) are left untouched.
 
     Resolves the event-driven field keys from this receiver's merged library (shipped
-    descriptors plus user mappings) and matches each device's adopted
+    descriptors plus user mappings) for each device's model, and matches its adopted
     ``DEVICE_FIELDS`` against them — the same classification setup uses, but
     without a coordinator (migration runs first).
     """
@@ -289,12 +289,12 @@ async def _enable_last_seen_for_event_driven_devices(
         return
     shipped_registry, shipped_skip_keys = await _async_load_library(hass)
     registry, _ = _merge_entry_library(hass, entry, shipped_registry, shipped_skip_keys)
-    event_driven_keys = event_driven_field_keys(registry)
-    if not event_driven_keys:
-        return
 
     for device_key, device_cfg in devices.items():
         fields = set(device_cfg.get(DEVICE_FIELDS, []) or [])
+        event_driven_keys = event_driven_field_keys(
+            registry, model=device_cfg.get(CONF_MODEL)
+        )
         if event_driven_keys.isdisjoint(fields):
             continue
         unique_id = f"{entry.entry_id}:{device_key}:{_LAST_SEEN_OBJECT_SUFFIX}"

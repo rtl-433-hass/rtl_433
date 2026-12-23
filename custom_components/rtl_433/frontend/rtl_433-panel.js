@@ -207,7 +207,7 @@ export const STRINGS = {
   "settings.device_empty":
     "No devices have been added yet. Add one from this page first, and its settings will appear here.",
   "settings.mappings_intro":
-    "YAML overrides for how this receiver's fields become entities. Clearing the editor removes them all.",
+    "YAML overrides for how this receiver's fields become entities. Only overrides you have saved appear here, not your devices or the built-in mappings. Clearing the editor removes your overrides.",
   "settings.documentation": "Documentation",
   "settings.seconds": "seconds",
   "settings.label_with_unit": "{label} ({unit})",

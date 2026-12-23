@@ -289,7 +289,7 @@ async def test_injected_skip_keys_replace_the_defaults_but_time_still_goes(
     assert coordinator.skip_keys == {"model", "id", "time"}
 
 
-async def test_event_driven_keys_are_empty_until_the_library_supplies_them(
+async def test_devices_are_periodic_until_the_library_classifies_them(
     hass, make_coordinator
 ):
     """With no library loaded, every device is classified as a periodic reporter.
@@ -300,15 +300,25 @@ async def test_event_driven_keys_are_empty_until_the_library_supplies_them(
     last month would still read as a live temperature.
     """
     coordinator = make_coordinator()
+    coordinator.devices["PIR-1"] = SimpleNamespace(model="PIR", fields={"motion": 1})
 
-    assert coordinator.event_driven_keys == frozenset()
+    assert coordinator.is_event_driven_device("PIR-1") is False
 
 
-async def test_injected_event_driven_keys_are_kept(hass, make_coordinator):
+async def test_injected_event_driven_lookup_is_used(hass, make_coordinator):
     """The setup layer's classification is what the watchdog actually applies."""
-    coordinator = make_coordinator(event_driven_keys=frozenset({"motion"}))
+    coordinator = make_coordinator(
+        event_driven_keys_for_model=lambda model: frozenset(
+            {"motion"} if model == "PIR" else ()
+        )
+    )
+    coordinator.devices["PIR-1"] = SimpleNamespace(model="PIR", fields={"motion": 1})
+    coordinator.devices["Other-1"] = SimpleNamespace(
+        model="Other", fields={"motion": 1}
+    )
 
-    assert coordinator.event_driven_keys == frozenset({"motion"})
+    assert coordinator.is_event_driven_device("PIR-1") is True
+    assert coordinator.is_event_driven_device("Other-1") is False
 
 
 async def test_adopted_and_ignored_keys_are_seeded_from_the_entry(
