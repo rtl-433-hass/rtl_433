@@ -69,6 +69,8 @@ from custom_components.rtl_433.coordinator.base import _TimeWeightedMean
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.util import dt as dt_util
 
+from .conftest import receiver_id
+
 CLIENT = "custom_components.rtl_433.coordinator.base.Rtl433Client"
 CLIENT_VALIDATE = (
     "custom_components.rtl_433.coordinator.base.Rtl433Client.validate_connection"
@@ -169,22 +171,22 @@ async def test_the_client_is_pointed_at_the_configured_receiver(
 async def test_the_desired_state_store_is_scoped_to_this_receiver(
     hass, receiver_entry_builder
 ):
-    """The managed-SDR Store is keyed per config entry, at the current version.
+    """The managed-SDR Store is keyed per receiver, at the current version.
 
     Two receivers on one Home Assistant share nothing: a Store key that did not carry
-    the entry id would have the second receiver load and then overwrite the first
+    the receiver's id would have the second receiver load and then overwrite the first
     receiver's gain and frequency on its next connect. The version argument is what
     drives the Hz->MHz centre-frequency migration, so a wrong one leaves an
     existing managed receiver tuned three orders of magnitude off.
     """
-    entry = receiver_entry_builder(entry_id="receiver-attic")
+    entry = receiver_entry_builder()
     entry.add_to_hass(hass)
 
     with patch(STORE) as store_cls:
         coordinator = Rtl433Coordinator(hass, entry, host="rtl433.local")
 
     store_cls.assert_called_once_with(
-        hass, SDR_STORE_VERSION, sdr_store_key("receiver-attic")
+        hass, SDR_STORE_VERSION, sdr_store_key(receiver_id(entry))
     )
     assert coordinator._store is store_cls.return_value
 

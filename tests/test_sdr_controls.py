@@ -55,6 +55,8 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity import EntityCategory
 
+from .conftest import receiver_id, receiver_scope
+
 DISPATCH = "custom_components.rtl_433.coordinator.base.async_dispatcher_send"
 _CMD_URL = "http://rtl433.local:8433/cmd"
 
@@ -299,7 +301,7 @@ async def test_initial_frequency_seeds_over_adoption_on_first_connect(
         None,
     )
     # The seed was persisted (incl. the one-time flag), so a reload won't re-seed.
-    assert sdr_store_key(entry.entry_id) in hass_storage
+    assert sdr_store_key(receiver_id(entry)) in hass_storage
     assert coordinator._initial_freq_seeded is True
 
 
@@ -806,7 +808,7 @@ async def test_store_persistence_across_recreate(
     await first._persist_desired()
 
     # The payload landed in the per-receiver Store key.
-    assert sdr_store_key(entry.entry_id) in hass_storage
+    assert sdr_store_key(receiver_id(entry)) in hass_storage
 
     # A brand-new coordinator (as a reload would build) loads from the Store —
     # NOT by re-adopting (its meta is empty, so adoption would yield nothing).
@@ -830,13 +832,13 @@ async def test_store_wiped_when_management_off(
     managed._desired = {"center_frequency": 868.0}
     managed._managed = {"center_frequency"}
     await managed._persist_desired()
-    assert sdr_store_key(entry.entry_id) in hass_storage
+    assert sdr_store_key(receiver_id(entry)) in hass_storage
 
     off = Rtl433Coordinator(hass, entry, host="rtl433.local", manage_settings=False)
     await off.async_load_desired_state()
     assert off.get_desired("center_frequency") is None
     assert off._managed == set()
-    assert sdr_store_key(entry.entry_id) not in hass_storage
+    assert sdr_store_key(receiver_id(entry)) not in hass_storage
 
 
 def _seed_store(hass_storage, entry_id, *, version, values, managed):
@@ -853,7 +855,7 @@ async def test_store_migration_v1_hz_to_mhz(hass, receiver_entry_builder, hass_s
     entry.add_to_hass(hass)
     _seed_store(
         hass_storage,
-        entry.entry_id,
+        receiver_id(entry),
         version=1,
         values={"center_frequency": 433920000},
         managed=["center_frequency"],
@@ -876,7 +878,7 @@ async def test_store_migration_v2_value_unchanged(
     entry.add_to_hass(hass)
     _seed_store(
         hass_storage,
-        entry.entry_id,
+        receiver_id(entry),
         version=2,
         values={"center_frequency": 433.92},
         managed=["center_frequency"],
@@ -898,7 +900,7 @@ async def test_store_migration_v1_without_center_frequency(
     entry.add_to_hass(hass)
     _seed_store(
         hass_storage,
-        entry.entry_id,
+        receiver_id(entry),
         version=1,
         values={KEY_SAMPLE_RATE: 250000, KEY_GAIN_AUTO: True},
         managed=[KEY_SAMPLE_RATE, KEY_GAIN_AUTO],
@@ -974,7 +976,7 @@ async def test_controls_present_and_config_category_when_managed(
 
     for suffix, platform in _CONTROLS:
         eid = ent_reg.async_get_entity_id(
-            platform, DOMAIN, f"{receiver.entry_id}:hub:{suffix}"
+            platform, DOMAIN, f"{receiver_scope(receiver)}:{suffix}"
         )
         assert eid is not None, (platform, suffix)
         assert ent_reg.async_get(eid).entity_category is EntityCategory.CONFIG
@@ -995,7 +997,7 @@ async def test_center_and_hop_availability_track_frequencies(
 
     def num_state(suffix):
         eid = ent_reg.async_get_entity_id(
-            "number", DOMAIN, f"{receiver.entry_id}:hub:{suffix}"
+            "number", DOMAIN, f"{receiver_scope(receiver)}:{suffix}"
         )
         assert eid is not None, suffix
         return hass.states.get(eid).state
@@ -1032,7 +1034,7 @@ async def test_select_entity_writes_convert_int_command(
     coordinator._was_connected = True  # already past the connect edge
 
     eid = er.async_get(hass).async_get_entity_id(
-        "select", DOMAIN, f"{receiver.entry_id}:hub:conversion_mode"
+        "select", DOMAIN, f"{receiver_scope(receiver)}:conversion_mode"
     )
     assert eid is not None
 
@@ -1063,7 +1065,7 @@ async def test_no_controls_and_no_cmd_when_unmanaged(
     for suffix, platform in _CONTROLS:
         assert (
             ent_reg.async_get_entity_id(
-                platform, DOMAIN, f"{receiver.entry_id}:hub:{suffix}"
+                platform, DOMAIN, f"{receiver_scope(receiver)}:{suffix}"
             )
             is None
         ), (platform, suffix)
@@ -1197,7 +1199,7 @@ async def test_load_with_no_store_yields_empty_state(
     """
     entry = receiver_entry_builder(availability_timeout=600)
     entry.add_to_hass(hass)
-    assert sdr_store_key(entry.entry_id) not in hass_storage
+    assert sdr_store_key(receiver_id(entry)) not in hass_storage
 
     coordinator = Rtl433Coordinator(
         hass, entry, host="rtl433.local", manage_settings=True
@@ -1240,7 +1242,7 @@ async def test_load_treats_a_store_without_the_seeded_flag_as_unseeded(
     """
     entry = receiver_entry_builder(availability_timeout=600)
     entry.add_to_hass(hass)
-    hass_storage[sdr_store_key(entry.entry_id)] = {
+    hass_storage[sdr_store_key(receiver_id(entry))] = {
         "version": SDR_STORE_VERSION,
         "data": {"values": {KEY_CENTER_FREQUENCY: 868.0}, "managed": []},
     }
@@ -1292,7 +1294,7 @@ async def test_loaded_state_is_a_copy_not_a_view_of_the_payload(
     first._desired = {KEY_CENTER_FREQUENCY: 868.0}
     first._managed = {KEY_CENTER_FREQUENCY}
     await first._persist_desired()
-    stored = hass_storage[sdr_store_key(entry.entry_id)]["data"]
+    stored = hass_storage[sdr_store_key(receiver_id(entry))]["data"]
 
     second = Rtl433Coordinator(hass, entry, host="rtl433.local", manage_settings=True)
     await second.async_load_desired_state()

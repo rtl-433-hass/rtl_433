@@ -34,6 +34,26 @@ repository:
 2. Confirm the final path is `<config>/custom_components/rtl_433/`.
 3. Restart Home Assistant.
 
+## Updating from 0.23 or Earlier
+
+The first start after the update converts each rtl_433 server you have added to a new
+storage format. The new format makes room for a location with several receivers. This
+version still connects to one server per location.
+
+**Make a Home Assistant backup first.** The conversion cannot be undone: an earlier
+version of the integration refuses to load a converted entry, so going back means
+restoring the backup. (Trying an earlier version changes nothing: installing this one
+again brings everything back.)
+
+Entity IDs, history, names, automations that use entities, and radio settings are all
+kept. What changes:
+
+- The server's device now holds only the radio controls, connectivity, and
+  statistics. It keeps its area, labels, and name, and automations that target it
+  keep working.
+- A new device, the **rtl_433 location**, is added. Your sensors are now connected
+  through it.
+
 ## Next Step
 
 If you are using the rtl_433 add-on, install and start it now; each detected

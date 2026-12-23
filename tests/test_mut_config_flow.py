@@ -82,6 +82,8 @@ from homeassistant.const import UnitOfEnergy, UnitOfVolume
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
+from .conftest import build_receiver_subentry, receiver_subentry
+
 VALIDATE = "custom_components.rtl_433.config_flow.Rtl433Coordinator.validate_connection"
 
 # ---------------------------------------------------------------------------
@@ -163,15 +165,17 @@ async def test_user_step_creates_entry_exact_data(hass):
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "rtl_433 (myserver.local)"
-    assert result["data"][CONF_HOST] == "myserver.local"
-    assert result["data"][CONF_PORT] == 8433
-    assert result["data"][CONF_PATH] == "/ws"
-    assert result["data"][CONF_SECURE] is False
-    assert result["data"][CONF_MANAGE_SETTINGS] is True
+    assert result["data"] == {}
+    data = receiver_subentry(result["result"]).data
+    assert data[CONF_HOST] == "myserver.local"
+    assert data[CONF_PORT] == 8433
+    assert data[CONF_PATH] == "/ws"
+    assert data[CONF_SECURE] is False
+    assert data[CONF_MANAGE_SETTINGS] is True
 
 
 async def test_user_step_creates_entry_secure_true(hass):
-    """secure=True is stored exactly in entry.data."""
+    """secure=True is stored exactly in the receiver's data."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
@@ -187,14 +191,15 @@ async def test_user_step_creates_entry_secure_true(hass):
             },
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["data"][CONF_SECURE] is True
-    assert result["data"][CONF_MANAGE_SETTINGS] is False
-    assert result["data"][CONF_PORT] == 9000
-    assert result["data"][CONF_PATH] == "/socket"
+    data = receiver_subentry(result["result"]).data
+    assert data[CONF_SECURE] is True
+    assert data[CONF_MANAGE_SETTINGS] is False
+    assert data[CONF_PORT] == 9000
+    assert data[CONF_PATH] == "/socket"
 
 
 async def test_user_step_unique_id_set_on_receiver(hass):
-    """The receiver entry's unique_id is 'hub:{host}:{port}'."""
+    """The receiver's unique_id is 'hub:{host}:{port}'."""
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
     )
@@ -211,7 +216,7 @@ async def test_user_step_unique_id_set_on_receiver(hass):
         )
     assert result["type"] is FlowResultType.CREATE_ENTRY
     entry = hass.config_entries.async_entries(DOMAIN)[0]
-    assert entry.unique_id == "hub:uid.local:5555"
+    assert receiver_subentry(entry).unique_id == "hub:uid.local:5555"
 
 
 async def test_user_step_title_uses_host(hass):
@@ -394,10 +399,10 @@ async def test_reconfigure_success_updates_host_port_path_secure(
         )
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    assert entry.data[CONF_HOST] == "new.local"
-    assert entry.data[CONF_PORT] == 9001
-    assert entry.data[CONF_PATH] == "/newpath"
-    assert entry.data[CONF_SECURE] is True
+    assert receiver_subentry(entry).data[CONF_HOST] == "new.local"
+    assert receiver_subentry(entry).data[CONF_PORT] == 9001
+    assert receiver_subentry(entry).data[CONF_PATH] == "/newpath"
+    assert receiver_subentry(entry).data[CONF_SECURE] is True
 
 
 async def test_reconfigure_success_unique_id_updated(hass, receiver_entry_builder):
@@ -418,7 +423,7 @@ async def test_reconfigure_success_unique_id_updated(hass, receiver_entry_builde
                 CONF_SECURE: False,
             },
         )
-    assert entry.unique_id == "hub:new.local:7777"
+    assert receiver_subentry(entry).unique_id == "hub:new.local:7777"
 
 
 async def test_reconfigure_success_title_uses_new_host(hass, receiver_entry_builder):
@@ -444,11 +449,10 @@ async def test_reconfigure_success_title_uses_new_host(hass, receiver_entry_buil
 
 async def test_reconfigure_preserves_manage_settings(hass, receiver_entry_builder):
     """Reconfigure does not clobber manage_settings (data_updates merge)."""
-    entry = receiver_entry_builder(host="old.local", port=8433, path="/ws")
-    entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_MANAGE_SETTINGS: False}
+    entry = receiver_entry_builder(
+        host="old.local", port=8433, path="/ws", data={CONF_MANAGE_SETTINGS: False}
     )
+    entry.add_to_hass(hass)
     result = await entry.start_reconfigure_flow(hass)
     with (
         patch(VALIDATE, return_value=True),
@@ -463,7 +467,7 @@ async def test_reconfigure_preserves_manage_settings(hass, receiver_entry_builde
                 CONF_SECURE: False,
             },
         )
-    assert entry.data[CONF_MANAGE_SETTINGS] is False
+    assert receiver_subentry(entry).data[CONF_MANAGE_SETTINGS] is False
 
 
 async def test_reconfigure_preserves_devices_map(hass, receiver_entry_builder):
@@ -521,9 +525,9 @@ async def test_reconfigure_cannot_connect_data_unchanged(hass, receiver_entry_bu
 
     entry = receiver_entry_builder(host="old.local", port=8433, path="/ws")
     entry.add_to_hass(hass)
-    original_host = entry.data[CONF_HOST]
-    original_port = entry.data[CONF_PORT]
-    original_uid = entry.unique_id
+    original_host = receiver_subentry(entry).data[CONF_HOST]
+    original_port = receiver_subentry(entry).data[CONF_PORT]
+    original_uid = receiver_subentry(entry).unique_id
     result = await entry.start_reconfigure_flow(hass)
     with patch(VALIDATE, side_effect=CannotConnect("fail")):
         await hass.config_entries.flow.async_configure(
@@ -535,9 +539,9 @@ async def test_reconfigure_cannot_connect_data_unchanged(hass, receiver_entry_bu
                 CONF_SECURE: False,
             },
         )
-    assert entry.data[CONF_HOST] == original_host
-    assert entry.data[CONF_PORT] == original_port
-    assert entry.unique_id == original_uid
+    assert receiver_subentry(entry).data[CONF_HOST] == original_host
+    assert receiver_subentry(entry).data[CONF_PORT] == original_port
+    assert receiver_subentry(entry).unique_id == original_uid
 
 
 async def test_reconfigure_collision_aborts_already_configured(
@@ -2018,10 +2022,10 @@ async def test_async_get_options_flow_is_callable(hass, receiver_entry_builder):
 
 
 def test_config_flow_version():
-    """Config flow VERSION must be exactly 2."""
+    """New entries are written in the current stored format."""
     from custom_components.rtl_433.config_flow import Rtl433ConfigFlow
 
-    assert Rtl433ConfigFlow.VERSION == 2
+    assert (Rtl433ConfigFlow.VERSION, Rtl433ConfigFlow.MINOR_VERSION) == (3, 1)
 
 
 # ---------------------------------------------------------------------------
@@ -2783,6 +2787,18 @@ async def test_pr34_mappings_form_prefilled_with_current(hass, receiver_entry_bu
 # ---------------------------------------------------------------------------
 
 
+_OLD_RECEIVER = build_receiver_subentry(
+    {
+        CONF_HOST: "old.local",
+        CONF_PORT: 8433,
+        CONF_PATH: "/ws",
+        CONF_SECURE: False,
+        CONF_MANAGE_SETTINGS: False,
+    },
+    unique_id="radio-old",
+)
+
+
 async def test_rebind_preserves_nested_device_and_entity_unique_ids(hass):
     """Rebinding a receiver's radio unique_id must not touch any nested id.
 
@@ -2796,14 +2812,9 @@ async def test_rebind_preserves_nested_device_and_entity_unique_ids(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="rtl_433 (old.local)",
-        unique_id="radio-old",
         entry_id=entry_id,
+        subentries_data=[_OLD_RECEIVER],
         data={
-            CONF_HOST: "old.local",
-            CONF_PORT: 8433,
-            CONF_PATH: "/ws",
-            CONF_SECURE: False,
-            CONF_MANAGE_SETTINGS: False,
             CONF_DEVICES: {
                 device_key: {
                     CONF_MODEL: "Acurite-606TX",
@@ -2811,7 +2822,7 @@ async def test_rebind_preserves_nested_device_and_entity_unique_ids(hass):
                 }
             },
         },
-        version=2,
+        version=3,
     )
     entry.add_to_hass(hass)
 
@@ -2849,10 +2860,10 @@ async def test_rebind_preserves_nested_device_and_entity_unique_ids(hass):
 
     assert status == "ok"
     # The entry itself moved to the new radio id + connection target.
-    assert entry.unique_id == "radio-new"
+    assert receiver_subentry(entry).unique_id == "radio-new"
     assert entry.entry_id == entry_id
-    assert entry.data[CONF_HOST] == "new.local"
-    assert entry.data[CONF_PORT] == 9000
+    assert receiver_subentry(entry).data[CONF_HOST] == "new.local"
+    assert receiver_subentry(entry).data[CONF_PORT] == 9000
 
     # The nested registry rows are byte-identical: device identifiers, entity
     # unique_id, and the persisted device_key scheme all survive untouched.
@@ -2876,15 +2887,8 @@ async def test_rebind_receiver_sets_title_only_when_provided(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="original-title",
-        unique_id="radio-old",
-        data={
-            CONF_HOST: "old.local",
-            CONF_PORT: 8433,
-            CONF_PATH: "/ws",
-            CONF_SECURE: False,
-            CONF_MANAGE_SETTINGS: False,
-        },
-        version=2,
+        subentries_data=[_OLD_RECEIVER],
+        version=3,
     )
     entry.add_to_hass(hass)
 

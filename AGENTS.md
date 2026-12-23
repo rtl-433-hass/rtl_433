@@ -36,10 +36,11 @@ integration adds to Home Assistant's own WebSocket API see
   - `__init__.py` keeps only the steady-state config-entry lifecycle
     (`async_setup_entry` / `async_unload_entry` / `_async_update_listener` /
     `async_remove_config_entry_device`). Three sibling modules hold the rest:
-    `migration.py` (config-entry v1→v2 migration + one-time legacy cleanups,
+    `migration.py` (config-entry v1→v2→v3 migration + one-time legacy cleanups,
     re-exported `async_migrate_entry`), `library.py` (device-library load/merge
     over `pyrtl_433.library`, cached on `hass.data`),
-    and `receiver_settings.py` (receiver-entry setting resolvers: `_receiver_*`,
+    and `receiver_settings.py` (location and receiver setting resolvers:
+    `receiver_subentry`, `_receiver_*`,
     `_calibration_map`).
 - `docs/device-library.md` — the Home-Assistant-facing device-library guide (UI
   overrides, diagnostics, workflow). The **authoritative schema reference** is
@@ -144,9 +145,30 @@ own copy of any of that; it consumes the library:
 
 The integration is **rfxtrx-style**, not Battery-Notes-style:
 
-- **One config entry per rtl_433 server** (the receiver, `integration_type: "hub"`).
-  Platforms are forwarded once on that entry
-  (`async_forward_entry_setups(entry, PLATFORMS)`).
+- **One config entry per location** (`integration_type: "hub"`), holding its rtl_433
+  server as one **receiver config subentry**. Platforms are forwarded once on the
+  entry (`async_forward_entry_setups(entry, PLATFORMS)`).
+  - The subentry owns what describes the *server*: `host` / `port` / `path` /
+    `secure`, `manage_settings`, `initial_frequency`, and the server's `unique_id`.
+    Everything about *devices* stays on the entry. Read it through
+    `receiver_settings.receiver_subentry(entry)`; `entry.data` has no connection keys
+    and `entry.unique_id` is `None`.
+  - The stored format allows several receivers per location, but this version
+    supports **exactly one**: `async_setup_entry` refuses any other number, no flow
+    adds a second, and runtime state (`hass.data[DOMAIN][entry_id]`, the dispatcher
+    signals) is still keyed by `entry_id`. "Receiver" in the rest of this file means
+    that one server.
+  - Three kinds of registry device: the location (`(DOMAIN, entry_id)`), the
+    receiver (`coordinator.receiver_identity`, owned by the subentry; on an upgraded
+    install, the version 2 server device), and the nested RF devices. Entities on the receiver
+    device must be added with `config_subentry_id=coordinator.receiver_id`, and
+    nothing else may be: see `COMPATIBILITY_CONTRACT.md` §3.
+  - **Home Assistant lets the user delete the receiver, and that cannot be refused.**
+    The location and its devices are kept: setup fails with a message pointing at
+    Reconfigure, which then shows the add-a-server form
+    (`_async_reconnect_location`). It reuses the deleted receiver's id, read back from
+    a Last seen `unique_id` (`_deleted_receiver_id`), so the entities, their names and
+    the stored SDR settings come back. Do not remove the location with its receiver.
 - The RF devices it decodes are **device-registry devices nested under the receiver
   entry**, *not* separate config entries. They are recreated on startup from the
   per-receiver `entry.data["devices"]` map (the single source of truth: model,
@@ -209,7 +231,9 @@ The integration is **rfxtrx-style**, not Battery-Notes-style:
   setting or execution path. Notices are in memory, withdrawn when no longer
   valid, and rebuilt from live traffic after reload.
 
-- `async_migrate_entry` (`migration.py`, config-entry `VERSION` 1 → 2) performs a
+- `async_migrate_entry` (`migration.py`) takes version 2 to **version 3** by creating
+  the receiver subentry and re-keying the receiver's entities and the link fields in
+  place (`COMPATIBILITY_CONTRACT.md` §1). Its version 1 → 2 step performs an
   **in-place upgrade from 0.1.0**: it re-homes the legacy per-device
   config entries' registry devices/entities onto the receiver entry (preserving
   unique_ids, entity_ids, and history), folds their state into the receiver's devices
@@ -271,11 +295,11 @@ The integration is **rfxtrx-style**, not Battery-Notes-style:
 - `Rtl433ConfigFlow` also implements `async_step_reconfigure` (`config_flow.py`)
   to edit a receiver's connection params (host/port/path/secure) in place — "same
   server, new address". The nested-device map is preserved because the new params
-  are merged via `data_updates=` (which leaves `entry.data["devices"]` and
+  are merged into the receiver subentry (which leaves `entry.data["devices"]` and
   `manage_settings` untouched). The `unique_id` handling is identity-aware: a
-  legacy/manual entry (`hub:…` or none) **recomputes** `hub:{host}:{port}`
-  (aborting only on collision with a *different* entry); a discovered/adopted
-  entry **preserves** its stable radio `unique_id` by default, but the form also
+  legacy/manual receiver (`hub:…` or none) **recomputes** `hub:{host}:{port}`
+  (aborting only on collision with a *different* location's); a discovered/adopted
+  receiver **preserves** its stable radio `unique_id` by default, but the form also
   offers an optional `radio_id` field to **rebind** it to a *new* stable radio id
   — the "replace a dead dongle" path. Rebinds funnel through the module-level
   `async_rebind_receiver(hass, entry, new_unique_id, conn_updates, title=…)` helper,
@@ -289,18 +313,23 @@ The integration is **rfxtrx-style**, not Battery-Notes-style:
   Assistant deprecated pairing a config-entry update listener with the reloading
   config-flow helpers in 2026.6 (it double-reloads and races; it becomes an error
   in 2026.12 — issue #168), so every flow that re-points a receiver only **writes**:
-  `async_step_reconfigure` uses `async_update_and_abort` (not
+  `async_step_reconfigure` writes through `_update_receiver` (never
   `async_update_reload_and_abort`), the Supervisor discovery step passes
-  `reload_on_update=False` to `_abort_if_unique_id_configured`, and
-  `async_rebind_receiver` does not reload either. `_async_update_listener` then
+  no `updates` to `_abort_if_unique_id_configured`, and `async_rebind_receiver` does
+  not reload either. `_async_update_listener` then
   compares `(host, port, path, secure, unique_id)` (`_receiver_connection`,
   `receiver_settings.py`) against `coordinator.connection_snapshot` and reloads once
   when it differs — the same snapshot-vs-live pattern as `manage_settings` /
   `calibration_snapshot` / `user_mappings_snapshot`. Never reintroduce a
-  flow-side reload.
+  flow-side reload. (The one exception is reconnecting a location whose receiver was
+  deleted: its setup failed, so no listener is registered.)
 - **Config-flow sources and dual identity scheme.** `Rtl433ConfigFlow` supports
   `user` (manual add), `reconfigure`, and `hassio` (Supervisor add-on discovery),
-  plus the options flow above. Two `unique_id` schemes coexist:
+  plus the options flow above. Two receiver `unique_id` schemes coexist. The entry has
+  no `unique_id`, so duplicate checks go through `_location_by_unique_id` /
+  `_location_by_host_port`. `async_step_hassio` still sets the radio id on the *flow*,
+  because that is how Home Assistant shows one card per radio and remembers an
+  ignored one, and `async_step_hassio_confirm` clears it before creating the entry:
   - **Manual receivers** key on `unique_id = hub:{host}:{port}` (`_receiver_unique_id`).
   - **Add-on-discovered radios** key on the add-on's advertised stable per-radio
     `unique_id` (`serial:…` / `usbpath:…` / `template:…`), carried in the
@@ -321,7 +350,7 @@ The integration is **rfxtrx-style**, not Battery-Notes-style:
   `async_step_user` likewise aborts
   `already_configured` if a `host:port` is already owned by a discovered entry.
   Both add flows persist `manage_settings` and, when it is on and
-  a frequency was entered, `initial_frequency` (MHz) into `entry.data`; the latter
+  a frequency was entered, `initial_frequency` (MHz) into the subentry; the latter
   is applied to the managed desired state **exactly once** at first connect (never
   to a hopping server) —
   overriding the adopted/persisted center frequency (gated on a
@@ -987,9 +1016,9 @@ keep this contributor-facing.
     and a reconnect replay can never interleave requests to the same server.
     `arg` is sent **verbatim including the empty string** (the gain "auto"
     sentinel), so the gain command always passes `arg` and never omits it.
-- **`Store` persistence (keyed by entry id, NOT `entry.options`).** Desired
+- **`Store` persistence (keyed by receiver id, NOT `entry.options`).** Desired
   state persists in a `homeassistant.helpers.storage.Store` keyed by
-  `sdr_store_key(entry_id)` (`const.py`, `SDR_STORE_VERSION`), as
+  `sdr_store_key(receiver_id)` (`const.py`, `SDR_STORE_VERSION`), as
   `{"values": {...}, "managed": [...]}`. Do not store it in
   `entry.options`: an options write updates the config entry and can trigger a reload, and a
   desired-state value change must not. The public entity API is

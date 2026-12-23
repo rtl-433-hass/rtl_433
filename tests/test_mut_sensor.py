@@ -5,7 +5,7 @@ cover every class and every branch in the module:
 
 * ``_NON_RESTORABLE`` membership (None / "unknown" / "unavailable" rejected,
   a real value accepted).
-* ``_LAST_SEEN_FIELD`` sentinel value, ``LAST_SEEN_DESCRIPTOR`` field_key,
+* ``LAST_SEEN_FIELD`` sentinel value, ``LAST_SEEN_DESCRIPTOR`` field_key,
   platform, name, object_suffix, device_class, entity_category.
 * ``_gain`` helper: None key -> None, empty-string -> "auto", real value ->
   passthrough.
@@ -54,12 +54,12 @@ from custom_components.rtl_433.const import (
     CONF_MODEL,
     DEVICE_FIELDS,
     DOMAIN,
+    LAST_SEEN_FIELD,
     signal_receiver_update,
 )
 from custom_components.rtl_433.coordinator import Rtl433Coordinator
 from custom_components.rtl_433.coordinator.base import Rtl433Client
 from custom_components.rtl_433.sensor import (
-    _LAST_SEEN_FIELD,
     _NON_RESTORABLE,
     _SENSOR_PRIVATE_OPTIONS,
     _SUGGESTED_UNIT_OPTION,
@@ -84,6 +84,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.restore_state import RestoredExtraData
 from homeassistant.util import dt as dt_util
+
+from .conftest import link_unique_id, receiver_id, receiver_scope
 
 # ---------------------------------------------------------------------------
 # Helpers shared with test_lifecycle
@@ -138,7 +140,7 @@ async def _enable_last_seen(hass, receiver, device_key):
 
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:last_seen"
+        "sensor", DOMAIN, link_unique_id(receiver, device_key, "last_seen")
     )
     assert eid is not None
     ent_reg.async_update_entity(eid, disabled_by=None)
@@ -177,13 +179,13 @@ class TestNonRestorable:
 
 
 class TestLastSeenSentinel:
-    """_LAST_SEEN_FIELD and LAST_SEEN_DESCRIPTOR are exactly as declared."""
+    """LAST_SEEN_FIELD and LAST_SEEN_DESCRIPTOR are exactly as declared."""
 
     def test_field_key_value(self):
-        assert _LAST_SEEN_FIELD == "__last_seen__"
+        assert LAST_SEEN_FIELD == "__last_seen__"
 
     def test_descriptor_field_key_equals_sentinel(self):
-        assert LAST_SEEN_DESCRIPTOR.field_key == _LAST_SEEN_FIELD
+        assert LAST_SEEN_DESCRIPTOR.field_key == LAST_SEEN_FIELD
 
     def test_descriptor_platform(self):
         assert LAST_SEEN_DESCRIPTOR.platform == "sensor"
@@ -1185,7 +1187,7 @@ async def test_last_seen_restores_datetime_when_no_live_value(
     )
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:last_seen"
+        "sensor", DOMAIN, link_unique_id(receiver, device_key, "last_seen")
     )
     assert eid is not None
     assert eid == restore_eid
@@ -1369,7 +1371,7 @@ async def test_receiver_sensors_managed_mode_suppresses_folded(
 
     def sensor_uid(suffix):
         return ent_reg.async_get_entity_id(
-            "sensor", DOMAIN, f"{receiver.entry_id}:hub:{suffix}"
+            "sensor", DOMAIN, f"{receiver_scope(receiver)}:{suffix}"
         )
 
     # Folded: absent in managed mode.
@@ -1404,17 +1406,19 @@ async def test_receiver_sensors_unmanaged_mode_all_present(
 
     for desc in RECEIVER_SENSORS:
         uid = ent_reg.async_get_entity_id(
-            "sensor", DOMAIN, f"{receiver.entry_id}:hub:{desc.suffix}"
+            "sensor", DOMAIN, f"{receiver_scope(receiver)}:{desc.suffix}"
         )
         assert uid is not None, f"missing unmanaged receiver sensor: {desc.suffix}"
 
 
 async def test_receiver_sensor_unique_id_format(hass, receiver_entry_builder):
-    """Receiver sensor unique_id is ``{receiver_entry_id}:hub:{suffix}``."""
-    await _setup_receiver(hass, receiver_entry_builder, entry_id="receiver007")
+    """Receiver sensor unique_id is ``{entry_id}:receiver:{subentry_id}:{suffix}``."""
+    receiver = await _setup_receiver(
+        hass, receiver_entry_builder, entry_id="receiver007"
+    )
     ent_reg = er.async_get(hass)
     # center_frequency is present in both modes.
-    uid = "receiver007:hub:center_frequency"
+    uid = f"receiver007:receiver:{receiver_id(receiver)}:center_frequency"
     eid = ent_reg.async_get_entity_id("sensor", DOMAIN, uid)
     assert eid is not None
     entry = ent_reg.async_get(eid)
@@ -1428,7 +1432,7 @@ async def test_receiver_sensor_entity_category_diagnostic(hass, receiver_entry_b
     )
     ent_reg = er.async_get(hass)
     for desc in RECEIVER_SENSORS:
-        uid = f"{receiver.entry_id}:hub:{desc.suffix}"
+        uid = f"{receiver_scope(receiver)}:{desc.suffix}"
         eid = ent_reg.async_get_entity_id("sensor", DOMAIN, uid)
         assert eid is not None, desc.suffix
         entry = ent_reg.async_get(eid)
@@ -1448,7 +1452,7 @@ async def test_receiver_sensor_center_frequency_metadata(hass, receiver_entry_bu
     await hass.async_block_till_done()
 
     ent_reg = er.async_get(hass)
-    uid = f"{receiver.entry_id}:hub:center_frequency"
+    uid = f"{receiver_scope(receiver)}:center_frequency"
     eid = ent_reg.async_get_entity_id("sensor", DOMAIN, uid)
     assert eid is not None
     state = hass.states.get(eid)
@@ -1473,7 +1477,7 @@ async def test_receiver_sensor_decoded_events_metadata(hass, receiver_entry_buil
     await hass.async_block_till_done()
 
     ent_reg = er.async_get(hass)
-    uid = f"{receiver.entry_id}:hub:decoded_events"
+    uid = f"{receiver_scope(receiver)}:decoded_events"
     eid = ent_reg.async_get_entity_id("sensor", DOMAIN, uid)
     assert eid is not None
     state = hass.states.get(eid)
@@ -1493,10 +1497,10 @@ async def test_receiver_sensor_ook_fsk_frames(hass, receiver_entry_builder):
 
     ent_reg = er.async_get(hass)
     ook_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:ook_frames"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:ook_frames"
     )
     fsk_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:fsk_frames"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:fsk_frames"
     )
     assert hass.states.get(ook_eid).state == "8"
     assert hass.states.get(fsk_eid).state == "3"
@@ -1516,7 +1520,7 @@ async def test_receiver_sensor_enabled_decoders_measurement(
 
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:enabled_decoders"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:enabled_decoders"
     )
     state = hass.states.get(eid)
     assert state.state == "7"
@@ -1543,7 +1547,9 @@ async def test_per_device_sensor_and_last_seen_created_on_setup(
     assert watts_eid is not None
 
     # Synthetic Last-seen entity.
-    last_seen_eid = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{prefix}:last_seen")
+    last_seen_eid = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, link_unique_id(receiver, device_key, "last_seen")
+    )
     assert last_seen_eid is not None
 
 
@@ -1569,10 +1575,10 @@ async def test_last_seen_enabled_by_default_for_event_driven_device(
     ent_reg = er.async_get(hass)
 
     motion_ls = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:{motion_key}:last_seen"
+        "sensor", DOMAIN, link_unique_id(receiver, motion_key, "last_seen")
     )
     temp_ls = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:{temp_key}:last_seen"
+        "sensor", DOMAIN, link_unique_id(receiver, temp_key, "last_seen")
     )
     assert motion_ls is not None and temp_ls is not None
 
@@ -1596,7 +1602,9 @@ async def test_receiver_sensor_gain_auto_in_unmanaged_mode(
     await hass.async_block_till_done()
 
     ent_reg = er.async_get(hass)
-    eid = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{receiver.entry_id}:hub:gain")
+    eid = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:gain"
+    )
     assert eid is not None
     assert hass.states.get(eid).state == "auto"
 
@@ -1614,7 +1622,9 @@ async def test_receiver_sensor_gain_numeric_in_unmanaged_mode(
     await hass.async_block_till_done()
 
     ent_reg = er.async_get(hass)
-    eid = ent_reg.async_get_entity_id("sensor", DOMAIN, f"{receiver.entry_id}:hub:gain")
+    eid = ent_reg.async_get_entity_id(
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:gain"
+    )
     assert eid is not None
     assert hass.states.get(eid).state == "40.2"
 
@@ -1633,7 +1643,7 @@ async def test_receiver_sensor_sample_rate_in_unmanaged_mode(
 
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:sample_rate"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:sample_rate"
     )
     assert eid is not None
     state = hass.states.get(eid)
@@ -1655,7 +1665,7 @@ async def test_receiver_sensor_hop_interval_in_unmanaged_mode(
 
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:hop_interval"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:hop_interval"
     )
     assert eid is not None
     state = hass.states.get(eid)
@@ -1677,7 +1687,7 @@ async def test_receiver_sensor_ppm_error_in_unmanaged_mode(
 
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:ppm_error"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:ppm_error"
     )
     assert eid is not None
     assert hass.states.get(eid).state == "-3"
@@ -1697,7 +1707,7 @@ async def test_receiver_sensor_conversion_mode_in_unmanaged_mode(
 
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:conversion_mode"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:conversion_mode"
     )
     assert eid is not None
     assert hass.states.get(eid).state == "2"
@@ -1721,7 +1731,7 @@ async def test_receiver_sensor_extra_attrs_none_when_all_values_none(
 
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:center_frequency"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:center_frequency"
     )
     state = hass.states.get(eid)
     # The attrs {frequencies: None, hop_times: None} are all filtered -> attrs absent.
@@ -1745,7 +1755,7 @@ async def test_receiver_sensor_extra_attrs_present_when_some_values_set(
 
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:center_frequency"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:center_frequency"
     )
     state = hass.states.get(eid)
     assert state.attributes.get("frequencies") == [433920000]

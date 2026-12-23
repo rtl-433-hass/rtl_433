@@ -114,6 +114,25 @@ CONF_MODEL: Final = "model"
 RECEIVER_SEGMENT: Final = "receiver"
 RESERVED_DEVICE_KEYS: Final = frozenset({RECEIVER_SEGMENT})
 
+# The ``subentry_type`` of a receiver config subentry. A config entry is a
+# **location** and holds its rtl_433 server in one of these. The literal doubles
+# as the reserved identity marker above, because both answer the same question
+# ("is this segment naming a receiver?") and a second spelling would let them drift.
+SUBENTRY_TYPE_RECEIVER: Final = RECEIVER_SEGMENT
+
+# The synthetic per-device "Last seen" field key. A sentinel no rtl_433 frame can
+# ever carry, so it never reaches the field-driven value path.
+LAST_SEEN_FIELD: Final = "__last_seen__"
+
+# Fields that describe the *link* between one receiver and a sensor, not the
+# sensor itself. Their entities name the receiver in their ``unique_id``.
+LINK_FIELD_KEYS: Final[frozenset[str]] = frozenset({"rssi", "snr", LAST_SEEN_FIELD})
+
+
+def is_link_field(field_key: str) -> bool:
+    """Return whether ``field_key`` measures the receiver-to-sensor link."""
+    return field_key in LINK_FIELD_KEYS
+
 
 def is_reserved_device_key(device_key: str) -> bool:
     """Return whether ``device_key`` collides with a structural identity marker.
@@ -122,6 +141,18 @@ def is_reserved_device_key(device_key: str) -> bool:
     reserved set has exactly one definition (see ``RESERVED_DEVICE_KEYS``).
     """
     return device_key in RESERVED_DEVICE_KEYS
+
+
+def receiver_identity(entry_id: str, receiver_id: str) -> str:
+    """Return the identity root of a location's receiver.
+
+    ``f"{location_entry_id}:receiver:{receiver_subentry_id}"`` is the receiver
+    device's registry identifier, and the prefix of the ``unique_id`` of every
+    entity on it (radio controls, diagnostics, connectivity). The reserved
+    ``receiver`` marker in the middle is what tells it apart from a decoded
+    device's ``f"{location_entry_id}:{device_key}"``.
+    """
+    return f"{entry_id}:{RECEIVER_SEGMENT}:{receiver_id}"
 
 
 # --- Receiver devices-map keys ---------------------------------------------------
@@ -291,7 +322,7 @@ def class_default_timeout(
 
 # --- Managed-SDR desired-state Store ---------------------------------------
 # The coordinator persists the desired SDR settings in a
-# ``homeassistant.helpers.storage.Store`` keyed by the receiver ``entry_id`` so a
+# ``homeassistant.helpers.storage.Store`` keyed by the receiver's subentry id so a
 # value change never churns the config entry. ``SDR_STORE_VERSION`` is the Store
 # schema version; ``sdr_store_key`` builds the per-receiver key.
 # Version 2 stores ``center_frequency`` in MHz; version 1 stored it in Hz and is
@@ -299,9 +330,13 @@ def class_default_timeout(
 SDR_STORE_VERSION: Final = 2
 
 
-def sdr_store_key(entry_id: str) -> str:
-    """Return the desired-state Store key for one receiver entry."""
-    return f"{DOMAIN}.sdr_{entry_id}"
+def sdr_store_key(receiver_id: str) -> str:
+    """Return the desired-state Store key for one receiver.
+
+    Keyed by the receiver's subentry id. Version-2 entries used their entry id;
+    the migration copies that Store and leaves the old one in place.
+    """
+    return f"{DOMAIN}.sdr_{receiver_id}"
 
 
 # --- Dispatcher signal -----------------------------------------------------

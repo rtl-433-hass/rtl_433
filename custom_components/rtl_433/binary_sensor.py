@@ -27,7 +27,7 @@ from homeassistant.components.binary_sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers.entity import EntityCategory
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.restore_state import RestoredExtraData
 
@@ -222,7 +222,7 @@ class Rtl433ReceiverConnectivity(Rtl433ReceiverEntity, BinarySensorEntity):
     def __init__(self, coordinator: Rtl433Coordinator, receiver_entry_id: str) -> None:
         """Initialize the connectivity entity with a stable unique_id."""
         super().__init__(coordinator, receiver_entry_id)
-        self._attr_unique_id = f"{receiver_entry_id}:hub:connectivity"
+        self._attr_unique_id = f"{coordinator.receiver_identity}:connectivity"
 
     @property
     def is_on(self) -> bool:
@@ -238,11 +238,14 @@ class Rtl433ReceiverConnectivity(Rtl433ReceiverEntity, BinarySensorEntity):
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up rtl_433 binary sensors for every device under the receiver entry."""
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([Rtl433ReceiverConnectivity(coordinator, entry.entry_id)])
+    async_add_entities(
+        [Rtl433ReceiverConnectivity(coordinator, entry.entry_id)],
+        config_subentry_id=coordinator.receiver_id,
+    )
     await async_setup_receiver_platform(
         hass, entry, async_add_entities, PLATFORM, Rtl433BinarySensor
     )

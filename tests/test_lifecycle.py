@@ -89,6 +89,8 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_system import US_CUSTOMARY_SYSTEM
 
+from .conftest import link_unique_id, receiver_id, receiver_scope, receiver_subentry
+
 LEGACY_OBSERVED_FIELDS = "observed_fields"
 
 
@@ -287,7 +289,7 @@ async def test_receiver_connectivity_sensor(hass, receiver_entry_builder):
 
     ent_reg = er.async_get(hass)
     entity_id = ent_reg.async_get_entity_id(
-        "binary_sensor", DOMAIN, f"{receiver.entry_id}:hub:connectivity"
+        "binary_sensor", DOMAIN, f"{receiver_scope(receiver)}:connectivity"
     )
     assert entity_id is not None
 
@@ -305,7 +307,7 @@ async def test_receiver_connectivity_sensor(hass, receiver_entry_builder):
     # The entity belongs to the receiver device.
     dev_reg = dr.async_get(hass)
     receiver_device = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, receiver.entry_id), receiver.entry_id
+        (DOMAIN, receiver_scope(receiver)), receiver.entry_id
     )
     assert ent_reg.async_get(entity_id).device_id == receiver_device.id
 
@@ -360,7 +362,7 @@ async def test_receiver_diagnostic_sensors_managed(hass, receiver_entry_builder)
 
     def sensor_id(suffix):
         return ent_reg.async_get_entity_id(
-            "sensor", DOMAIN, f"{receiver.entry_id}:hub:{suffix}"
+            "sensor", DOMAIN, f"{receiver_scope(receiver)}:{suffix}"
         )
 
     # --- The five folded SDR sensors are suppressed in managed mode ------- #
@@ -404,7 +406,7 @@ async def test_receiver_diagnostic_sensors_managed(hass, receiver_entry_builder)
     # The surviving receiver sensors are diagnostic and live on the receiver device.
     dev_reg = dr.async_get(hass)
     receiver_device = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, receiver.entry_id), receiver.entry_id
+        (DOMAIN, receiver_scope(receiver)), receiver.entry_id
     )
     cf_entry = ent_reg.async_get(sensor_id("center_frequency"))
     assert cf_entry.device_id == receiver_device.id
@@ -456,7 +458,7 @@ async def test_receiver_noise_sensors_track_autolevel_log_frames(
 
     def sensor_id(suffix):
         return ent_reg.async_get_entity_id(
-            "sensor", DOMAIN, f"{receiver.entry_id}:hub:{suffix}"
+            "sensor", DOMAIN, f"{receiver_scope(receiver)}:{suffix}"
         )
 
     # Unknown until the server reports (requires -Y autolevel / -M noise).
@@ -500,7 +502,7 @@ async def test_receiver_noise_sensors_track_autolevel_log_frames(
     # The log frame never became a phantom device: only the receiver device exists.
     dev_reg = dr.async_get(hass)
     receiver_device = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, receiver.entry_id), receiver.entry_id
+        (DOMAIN, receiver_scope(receiver)), receiver.entry_id
     )
     noise_entry = ent_reg.async_get(sensor_id("noise_level"))
     assert noise_entry.device_id == receiver_device.id
@@ -530,10 +532,10 @@ async def test_a_burst_of_noise_lines_writes_once_per_interval(
     clock = _noise_clock(coordinator)
     ent_reg = er.async_get(hass)
     noise_id = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:noise_level"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:noise_level"
     )
     min_id = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:min_level"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:min_level"
     )
     changes: list[str] = []
     async_track_state_change_event(
@@ -751,7 +753,7 @@ async def test_receiver_diagnostic_sensors_unmanaged(hass, receiver_entry_builde
 
     def state(suffix):
         eid = ent_reg.async_get_entity_id(
-            "sensor", DOMAIN, f"{receiver.entry_id}:hub:{suffix}"
+            "sensor", DOMAIN, f"{receiver_scope(receiver)}:{suffix}"
         )
         assert eid is not None, suffix
         return hass.states.get(eid)
@@ -769,7 +771,7 @@ async def test_receiver_diagnostic_sensors_unmanaged(hass, receiver_entry_builde
         for suffix in _FOLDED_SDR_SUFFIXES + ("center_frequency", "gain_auto"):
             assert (
                 ent_reg.async_get_entity_id(
-                    platform, DOMAIN, f"{receiver.entry_id}:hub:{suffix}"
+                    platform, DOMAIN, f"{receiver_scope(receiver)}:{suffix}"
                 )
                 is None
             )
@@ -1306,7 +1308,7 @@ async def test_last_seen_created_for_every_device(hass, receiver_entry_builder):
 
     def last_seen_ids(key: str) -> list[str]:
         """All sensor-platform entity entries whose unique_id ends in :last_seen."""
-        suffix = f"{receiver.entry_id}:{key}:last_seen"
+        suffix = link_unique_id(receiver, key, "last_seen")
         return [
             e.entity_id
             for e in ent_reg.entities.values()
@@ -1357,7 +1359,7 @@ async def test_last_seen_updates_and_stays_available(hass, receiver_entry_builde
     )
     ent_reg = er.async_get(hass)
     last_seen_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:last_seen"
+        "sensor", DOMAIN, link_unique_id(receiver, device_key, "last_seen")
     )
     watts_eid = ent_reg.async_get_entity_id(
         "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:watts"
@@ -1416,7 +1418,7 @@ async def test_last_seen_restores_prior_not_baseline(hass, receiver_entry_builde
     )
     ent_reg = er.async_get(hass)
     eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:last_seen"
+        "sensor", DOMAIN, link_unique_id(receiver, device_key, "last_seen")
     )
     assert eid is not None
     # The hardcoded restore entity_id must match the registry-assigned one, or
@@ -1455,14 +1457,14 @@ async def test_no_last_seen_on_binary_sensor(hass, receiver_entry_builder):
     ent_reg = er.async_get(hass)
     assert (
         ent_reg.async_get_entity_id(
-            "binary_sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:last_seen"
+            "binary_sensor", DOMAIN, link_unique_id(receiver, device_key, "last_seen")
         )
         is None
     )
     # But the sensor-platform Last-seen still exists for the device.
     assert (
         ent_reg.async_get_entity_id(
-            "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:last_seen"
+            "sensor", DOMAIN, link_unique_id(receiver, device_key, "last_seen")
         )
         is not None
     )
@@ -2592,7 +2594,10 @@ async def test_adopted_device_matches_a_seeded_device(
                 continue
             state = hass.states.get(entry.entity_id)
             attrs = {} if state is None else state.attributes
-            result[(entry.domain, entry.unique_id.removeprefix(prefix))] = (
+            # A Last seen id also names the receiver, which differs between the two.
+            tail = entry.unique_id.removeprefix(prefix)
+            tail = tail.removeprefix(f"{receiver_id(receiver)}:")
+            result[(entry.domain, tail)] = (
                 entry.disabled_by is not None,
                 attrs.get("device_class"),
                 attrs.get("unit_of_measurement"),
@@ -2734,9 +2739,9 @@ async def test_per_receiver_user_mappings_isolated_in_entry_library(
             domain=DOMAIN,
             title=entry.title,
             data={**entry.data, CONF_USER_MAPPINGS: mappings},
-            unique_id=entry.unique_id,
-            version=2,
-            minor_version=2,
+            version=3,
+            minor_version=1,
+            subentries_data=[receiver_subentry(entry).as_dict()],
         )
         entry.add_to_hass(hass)
         assert await hass.config_entries.async_setup(entry.entry_id)
@@ -2850,7 +2855,7 @@ async def test_migration_seeds_user_mappings_from_legacy_file(
 
     for receiver in (receiver_a, receiver_b):
         assert await async_migrate_entry(hass, receiver) is True
-        assert receiver.minor_version == 8
+        assert (receiver.version, receiver.minor_version) == (3, 1)
         overrides = receiver.data[CONF_USER_MAPPINGS]
         # Each receiver got its own normalized copy: payload bare on/off -> string keys.
         assert overrides["battery_low"]["payload"] == {"on": "0", "off": "1"}
@@ -2861,7 +2866,7 @@ async def test_migration_seeds_user_mappings_from_legacy_file(
     # A second migrate call is a no-op: already at minor 8, mappings unchanged.
     snapshot = dict(receiver_a.data[CONF_USER_MAPPINGS])
     assert await async_migrate_entry(hass, receiver_a) is True
-    assert receiver_a.minor_version == 8
+    assert (receiver_a.version, receiver_a.minor_version) == (3, 1)
     assert receiver_a.data[CONF_USER_MAPPINGS] == snapshot
 
 
@@ -2886,7 +2891,7 @@ async def test_migration_seeds_empty_mappings_when_file_missing(
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert entry.data[CONF_USER_MAPPINGS] == {}
 
 
@@ -2948,7 +2953,7 @@ async def test_migration_disables_existing_last_seen_sensors(
     ).entity_id
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
 
     # The enabled Last-seen sensor is now disabled by the integration.
     assert (
@@ -2964,7 +2969,7 @@ async def test_migration_disables_existing_last_seen_sensors(
 
     # A second migrate call is a no-op: already at minor 8.
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -3004,12 +3009,12 @@ async def test_migration_drops_legacy_default_timeout(hass):
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert CONF_AVAILABILITY_TIMEOUT not in entry.options
 
     # A second migrate call is a no-op: already at minor 8.
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert CONF_AVAILABILITY_TIMEOUT not in entry.options
 
 
@@ -3030,7 +3035,7 @@ async def test_migration_minor6_drops_resaved_default_timeout(hass):
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert CONF_AVAILABILITY_TIMEOUT not in entry.options
 
 
@@ -3049,7 +3054,7 @@ async def test_migration_keeps_deliberate_timeout(hass, configured):
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert entry.options[CONF_AVAILABILITY_TIMEOUT] == configured
 
 
@@ -3061,7 +3066,7 @@ async def test_migration_timeout_no_option_just_bumps_version(hass):
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert CONF_AVAILABILITY_TIMEOUT not in entry.options
 
 
@@ -3076,11 +3081,11 @@ async def test_migration_timeout_minor2_through_to_current(hass):
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert CONF_AVAILABILITY_TIMEOUT not in entry.options
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -3119,14 +3124,14 @@ async def test_migration_rewrites_persisted_doorbell_event_types(hass):
     entry.add_to_hass(hass)
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     persisted = entry.data[CONF_DEVICES][device_key][DEVICE_EVENT_TYPES]
     assert persisted["secret_knock"] == ["ring", "secret_knock"]
 
     # Re-running is a no-op: already-mapped values pass through unchanged.
     snapshot = persisted["secret_knock"]
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
     assert (
         entry.data[CONF_DEVICES][device_key][DEVICE_EVENT_TYPES]["secret_knock"]
         == snapshot
@@ -3187,7 +3192,7 @@ async def test_migration_reenables_last_seen_for_event_driven_devices(hass):
     user_ls = _register_last_seen(user_key, er.RegistryEntryDisabler.USER)
 
     assert await async_migrate_entry(hass, entry) is True
-    assert entry.minor_version == 8
+    assert (entry.version, entry.minor_version) == (3, 1)
 
     # Event-driven + integration-disabled -> re-enabled.
     assert ent_reg.async_get(motion_ls).disabled_by is None

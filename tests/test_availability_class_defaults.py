@@ -50,6 +50,8 @@ from custom_components.rtl_433.sensor import Rtl433Sensor
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from .conftest import link_unique_id, receiver_subentry
+
 # Event-driven field keys derived from the shipped library (no user mappings) —
 # the same set the production coordinator computes at setup.
 SHIPPED_EVENT_DRIVEN_KEYS = event_driven_field_keys()
@@ -704,6 +706,7 @@ def _scoped_receiver(
             **receiver.data,
             CONF_USER_MAPPINGS: {"models": {_SCOPED_MODEL: {field: mapping}}},
         },
+        subentries_data=[receiver_subentry(receiver).as_dict()],
     )
 
 
@@ -765,7 +768,7 @@ async def test_model_scoped_device_silent_since_restart_never_expires(
     disabled_by = {
         key: ent_reg.async_get(
             ent_reg.async_get_entity_id(
-                "sensor", DOMAIN, f"{receiver.entry_id}:{key}:last_seen"
+                "sensor", DOMAIN, link_unique_id(receiver, key, "last_seen")
             )
         ).disabled_by
         for key in (_SCOPED_KEY, _OTHER_KEY)

@@ -68,6 +68,13 @@ from custom_components.rtl_433.receiver_settings import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 
+from .conftest import (
+    build_receiver_subentry,
+    receiver_id,
+    receiver_scope,
+    receiver_subentry,
+)
+
 
 # ---------------------------------------------------------------------------
 # Socket stub: prevents real WebSocket connections in every test.
@@ -122,14 +129,15 @@ async def _setup_receiver(hass, receiver_entry_builder, *, devices=None, **kwarg
 # ===========================================================================
 
 
-def _make_entry(data=None, options=None):
-    """Build a minimal MockConfigEntry with given data/options."""
+def _make_entry(data=None, options=None, receiver=None):
+    """Build a minimal MockConfigEntry with given data/options/receiver data."""
     return MockConfigEntry(
         domain=DOMAIN,
         title="test receiver",
         data=data or {},
         options=options or {},
-        version=2,
+        version=3,
+        subentries_data=[build_receiver_subentry(receiver or {})],
     )
 
 
@@ -198,7 +206,7 @@ def test_receiver_manage_settings_true():
 
 
 def test_receiver_manage_settings_data_false():
-    entry = _make_entry(data={CONF_MANAGE_SETTINGS: False})
+    entry = _make_entry(receiver={CONF_MANAGE_SETTINGS: False})
     assert _receiver_manage_settings(entry) is False
 
 
@@ -604,12 +612,24 @@ async def test_setup_entry_registers_receiver_device(hass, receiver_entry_builde
 
     dev_reg = dr.async_get(hass)
     receiver_device = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, receiver.entry_id), receiver.entry_id
+        (DOMAIN, receiver_scope(receiver)), receiver.entry_id
     )
     assert receiver_device is not None
     assert receiver_device.manufacturer == "rtl_433"
     assert receiver_device.name == receiver.title
     assert receiver_device.model == "rtl_433 server"
+
+    # It belongs to the receiver and hangs off the location's own device.
+    assert receiver_device.config_subentry_id == receiver_id(receiver)
+    location = dev_reg.async_get_device_by_identifier(
+        (DOMAIN, receiver.entry_id), receiver.entry_id
+    )
+    assert receiver_device.via_device_id == location.id
+    assert location.manufacturer == "rtl_433"
+    assert location.name == receiver.title
+    assert location.model == "rtl_433 location"
+    assert location.entry_type is dr.DeviceEntryType.SERVICE
+    assert location.config_subentry_id is None
 
 
 async def test_receiver_info_callback_updates_receiver_device_identity(
@@ -629,7 +649,7 @@ async def test_receiver_info_callback_updates_receiver_device_identity(
 
     dev_reg = dr.async_get(hass)
     receiver_device = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, receiver.entry_id), receiver.entry_id
+        (DOMAIN, receiver_scope(receiver)), receiver.entry_id
     )
     assert receiver_device.manufacturer == "Realtek"
     assert receiver_device.model == "RTL2838UHIDIR"
@@ -649,7 +669,7 @@ async def test_receiver_info_callback_noop_when_identity_empty(
 
     dev_reg = dr.async_get(hass)
     receiver_device = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, receiver.entry_id), receiver.entry_id
+        (DOMAIN, receiver_scope(receiver)), receiver.entry_id
     )
     assert receiver_device.manufacturer == "rtl_433"
     assert receiver_device.model == "rtl_433 server"
@@ -1419,8 +1439,9 @@ async def test_update_listener_reloads_on_connection_change(
     with patch.object(
         hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
     ) as reload_spy:
-        hass.config_entries.async_update_entry(
-            receiver, data={**receiver.data, CONF_HOST: "new.local"}
+        subentry = receiver_subentry(receiver)
+        hass.config_entries.async_update_subentry(
+            receiver, subentry, data={**subentry.data, CONF_HOST: "new.local"}
         )
         await hass.async_block_till_done()
 
@@ -1430,13 +1451,15 @@ async def test_update_listener_reloads_on_connection_change(
 async def test_update_listener_reloads_on_unique_id_rebind(
     hass, receiver_entry_builder
 ):
-    """Rebinding the entry onto a new stable radio id reloads it."""
+    """Rebinding the receiver onto a new stable radio id reloads it."""
     receiver = await _setup_receiver(hass, receiver_entry_builder)
 
     with patch.object(
         hass.config_entries, "async_reload", wraps=hass.config_entries.async_reload
     ) as reload_spy:
-        hass.config_entries.async_update_entry(receiver, unique_id="serial:0123")
+        hass.config_entries.async_update_subentry(
+            receiver, receiver_subentry(receiver), unique_id="serial:0123"
+        )
         await hass.async_block_till_done()
 
     reload_spy.assert_called_once_with(receiver.entry_id)
@@ -1509,11 +1532,11 @@ async def test_update_listener_no_coordinator_returns_early(
 
 
 async def test_migrate_entry_returns_false_for_future_version(hass):
-    """Version > 2 (future schema) is unsupported and returns False."""
+    """Version > 3 (future schema) is unsupported and returns False."""
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="future receiver",
-        version=3,
+        version=4,
         data={CONF_HOST: "h", CONF_PORT: 8433, CONF_PATH: "/ws"},
     )
     entry.add_to_hass(hass)
@@ -1542,8 +1565,8 @@ async def test_migrate_entry_v2_returns_true_immediately(hass):
     assert result is True
 
 
-async def test_migrate_entry_v1_receiver_bumps_version_to_2(hass):
-    """Migrating a v1 receiver entry bumps its version to 2."""
+async def test_migrate_entry_v1_receiver_reaches_the_current_version(hass):
+    """Migrating a v1 receiver entry reaches the current version."""
     receiver = MockConfigEntry(
         domain=DOMAIN,
         title="receiver v1",
@@ -1559,7 +1582,7 @@ async def test_migrate_entry_v1_receiver_bumps_version_to_2(hass):
 
     result = await async_migrate_entry(hass, receiver)
     assert result is True
-    assert receiver.version == 2
+    assert (receiver.version, receiver.minor_version) == (3, 1)
 
 
 async def test_migrate_entry_v1_device_bumps_version_to_2(hass):

@@ -26,6 +26,8 @@ from custom_components.rtl_433.coordinator.base import Rtl433Client
 from custom_components.rtl_433.sdr_settings import KEY_GAIN_AUTO, SDR_SETTINGS_BY_KEY
 from custom_components.rtl_433.switch import PLATFORM, Rtl433SwitchControl
 
+from .conftest import receiver_scope
+
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
@@ -243,12 +245,12 @@ async def test_setup_entry_only_creates_switch_platform_entities(
 
     # Verify the single expected switch is the gain_auto one.
     uids = {e.unique_id for e in receiver_switches}
-    assert f"{receiver.entry_id}:hub:gain_auto" in uids
+    assert f"{receiver_scope(receiver)}:gain_auto" in uids
 
     # Confirm that number-platform settings are NOT present as switches.
     for setting in SDR_SETTINGS_BY_KEY.values():
         if setting.platform != PLATFORM:
-            assert f"{receiver.entry_id}:hub:{setting.object_suffix}" not in uids, (
+            assert f"{receiver_scope(receiver)}:{setting.object_suffix}" not in uids, (
                 f"non-switch setting {setting.key!r} must not appear as a switch"
             )
 
@@ -371,7 +373,7 @@ async def test_setup_entry_entity_coordinator_is_not_none(hass, receiver_entry_b
 
     ent_reg = er.async_get(hass)
     gain_auto_eid = ent_reg.async_get_entity_id(
-        "switch", DOMAIN, f"{receiver.entry_id}:hub:gain_auto"
+        "switch", DOMAIN, f"{receiver_scope(receiver)}:gain_auto"
     )
     assert gain_auto_eid is not None
 
@@ -400,7 +402,7 @@ async def test_setup_entry_entity_reads_coordinator_meta(hass, receiver_entry_bu
 
     ent_reg = er.async_get(hass)
     gain_auto_eid = ent_reg.async_get_entity_id(
-        "switch", DOMAIN, f"{receiver.entry_id}:hub:gain_auto"
+        "switch", DOMAIN, f"{receiver_scope(receiver)}:gain_auto"
     )
     assert gain_auto_eid is not None
 

@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from .entity import Rtl433ReceiverControl, async_setup_receiver_controls
 from .sdr_settings import conversion_label_to_val, conversion_val_to_label
@@ -77,7 +77,7 @@ class Rtl433SelectControl(Rtl433ReceiverControl, SelectEntity):
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Register the receiver's managed Select controls (only when managing)."""
     await async_setup_receiver_controls(
