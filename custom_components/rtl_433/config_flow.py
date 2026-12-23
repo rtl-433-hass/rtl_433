@@ -319,8 +319,30 @@ def _reconfigure_schema(entry: ConfigEntry, subentry: ConfigSubentry) -> vol.Sch
 _MERGE_LIST_LIMIT = 20
 
 
+def _names_apart(source: ConfigEntry, target: ConfigEntry) -> tuple[str, str]:
+    """Return the two locations' titles, with addresses if the titles are equal.
+
+    A title defaults to the host, so two servers on one computer get the same
+    one, and a merge described with it would not say which location goes away.
+    """
+    if source.title != target.title:
+        return source.title, target.title
+
+    def _with_addresses(entry: ConfigEntry) -> str:
+        addresses = ", ".join(
+            f"{item.data.get(CONF_HOST)}:{item.data.get(CONF_PORT)}"
+            for item in receiver_subentries(entry)
+        )
+        return f"{entry.title} [{addresses}]"
+
+    return _with_addresses(source), _with_addresses(target)
+
+
 async def _async_merge_placeholders(
-    hass: HomeAssistant, plan: LocationMergePlan
+    hass: HomeAssistant,
+    source: ConfigEntry,
+    target: ConfigEntry,
+    plan: LocationMergePlan,
 ) -> dict[str, str]:
     """Describe a merge in the words of ``translations/en.json``.
 
@@ -332,10 +354,11 @@ async def _async_merge_placeholders(
     strings = await async_get_translations(
         hass, hass.config.language, "common", {DOMAIN}
     )
+    source_name, target_name = _names_apart(source, target)
 
     def _text(key: str, **placeholders: str | int) -> str:
         return strings[f"component.{DOMAIN}.common.{key}"].format(
-            source=plan.source_title, target=plan.target_title, **placeholders
+            source=source_name, target=target_name, **placeholders
         )
 
     def _list(items: tuple[str, ...]) -> str:
@@ -376,8 +399,8 @@ async def _async_merge_placeholders(
         changes = [_text("merge_changes"), "", *(f"- {change}" for change in changes)]
 
     return {
-        "source": plan.source_title,
-        "target": plan.target_title,
+        "source": source_name,
+        "target": target_name,
         "receivers": ", ".join(plan.receivers),
         "moved": str(plan.moved_devices),
         "shared": str(plan.shared_devices),
@@ -501,7 +524,9 @@ class ReceiverSubentryFlowHandler(ConfigSubentryFlow):
             step_id="merge",
             data_schema=vol.Schema({}),
             errors=errors,
-            description_placeholders=await _async_merge_placeholders(self.hass, plan),
+            description_placeholders=await _async_merge_placeholders(
+                self.hass, source, target, plan
+            ),
         )
 
     async def async_step_reconfigure(

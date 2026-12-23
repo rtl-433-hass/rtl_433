@@ -60,6 +60,7 @@ from homeassistant.config_entries import (
     ConfigEntries,
     ConfigEntryDisabler,
     ConfigEntryState,
+    ConfigSubentry,
 )
 from homeassistant.const import (
     CONF_HOST,
@@ -276,6 +277,27 @@ async def test_entering_another_locations_server_merges_that_location(
     assert not hass.config_entries.subentries.async_progress()
     # It worked the first time, and not because setting up the target repeated it.
     assert "was interrupted" not in caplog.text
+
+
+async def test_locations_with_the_same_name_are_told_apart(
+    hass, receiver_entry_builder
+):
+    """Two servers on one computer get equal titles, so addresses are added."""
+    source, target = await _two_locations(hass, receiver_entry_builder)
+    for entry in (source, target):
+        hass.config_entries.async_update_entry(entry, title="rtl_433 (pi)")
+    hass.config_entries.async_add_subentry(
+        source,
+        ConfigSubentry(**build_receiver_subentry(host="garage.local", port=8434)),
+    )
+    await hass.async_block_till_done()
+
+    text = (await _enter_server(hass, target))["description_placeholders"]
+
+    source_name = "rtl_433 (pi) [garage.local:8433, garage.local:8434]"
+    assert text["source"] == source_name
+    assert text["target"] == "rtl_433 (pi) [attic.local:8433]"
+    assert f"The copies in {source_name} are removed" in text["removed"]
 
 
 async def test_a_server_this_location_already_has_is_refused(

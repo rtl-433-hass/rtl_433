@@ -57,8 +57,8 @@ be added twice.
 
 A second rtl_433 server covering the same place belongs in the **same location**
 as the first, not in a second integration entry. On **Settings → Devices &
-Services → rtl_433**, use the location's **Add a receiver** control and fill in
-the same connection fields as above.
+Services → rtl_433**, select **Add a receiver**, choose the location if you have
+more than one, and fill in the same connection fields as above.
 
 Sensors received by both servers appear as one Home Assistant device with one
 set of entities. Either receiver can update the device. See
@@ -88,10 +88,12 @@ location of its own when you updated. Combine those that cover the same place:
    of Home Assistant. Combining locations can't be undone.
 2. Choose the location to keep. When both have the same device, its entities
    stay, with their history.
-3. On **Settings → Devices & Services → rtl_433**, use **Add a receiver** on that
-   location, and enter the host and port of the other location's server. The
-   server can be off.
-4. Read the confirmation and submit it. Closing it changes nothing.
+3. On **Settings → Devices & Services → rtl_433**, select **Add a receiver** and
+   choose the location to keep. If two servers run on the same computer, their
+   locations may have the same name. Rename one first, so you can tell them apart.
+4. Enter the host and port of the other location's server. The server can be off.
+5. Read the confirmation, then select **Merge locations**. Closing it changes
+   nothing.
 
 Everything in the other location moves to the one you keep, and the other
 location is then removed.

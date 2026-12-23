@@ -133,6 +133,7 @@
         },
         "merge": {
           "title": "Merge these two locations?",
+          "submit": "Merge locations",
           "description": "This server already belongs to another location, **{source}**. You can merge that location into **{target}**. Everything in {source} moves to {target}, and {source} is then removed.\n\n- Receivers that move: {receivers}\n- Devices that move: {moved}\n- Devices that are already in both locations: {shared}\n\n{removed}\n\n{changes}\n\n**This can't be undone.** Make a backup of Home Assistant first. To leave both locations as they are, close this window."
         }
       },
