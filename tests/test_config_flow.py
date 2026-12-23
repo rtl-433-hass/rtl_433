@@ -25,9 +25,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from freezegun import freeze_time
+import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.rtl_433 import async_remove_config_entry_device
+from custom_components.rtl_433.config_flow import retitle_receiver
 from custom_components.rtl_433.const import (
     CALIBRATION_COMMODITY,
     CALIBRATION_SCALE,
@@ -2481,3 +2483,77 @@ async def test_reconfigure_empty_unique_id_uses_legacy_receiver_scheme(hass):
 
     assert result["reason"] == "reconfigure_successful"
     assert entry.unique_id == "hub:new.local:9000"
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("rtl_433 (old.local)", "rtl_433 (new.local)"),
+        ("rtl_433 (old.local:8433)", "rtl_433 (new.local:9000)"),
+        ("alice 433", "alice 433"),
+        # Reads like a generated title, but names neither the host nor host:port.
+        ("rtl_433 (attic)", "rtl_433 (attic)"),
+        ("rtl_433 (old.local:1234)", "rtl_433 (old.local:1234)"),
+    ],
+)
+def test_retitle_receiver_keeps_names_the_user_chose(title, expected):
+    """Only a generated title follows the address, in the form it was made in."""
+    entry = _radio_entry(host="old.local", port=8433, uid="radio-old")
+    renamed = MockConfigEntry(domain=DOMAIN, title=title, data=dict(entry.data))
+    assert retitle_receiver(renamed, "new.local", 9000) == expected
+
+
+@pytest.mark.parametrize(
+    ("uid", "radio_id"),
+    [
+        ("hub:old.local:8433", {}),
+        ("serial:0123", {}),
+        ("serial:0123", {CONF_RADIO_ID: "radio-new"}),
+    ],
+    ids=["added_by_hand", "same_radio", "replaced_radio"],
+)
+async def test_reconfigure_keeps_custom_name(hass, uid, radio_id):
+    """Every reconfigure path leaves a receiver the user renamed alone."""
+    entry = _radio_entry(host="old.local", port=8433, uid=uid)
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, title="alice 433")
+
+    user_input = {
+        CONF_HOST: "new.local",
+        CONF_PORT: 9000,
+        CONF_PATH: "/ws",
+        "secure": False,
+        **radio_id,
+    }
+
+    result = await entry.start_reconfigure_flow(hass)
+    with patch(VALIDATE, return_value=True):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], user_input
+        )
+        await hass.async_block_till_done()
+
+    assert result["reason"] == "reconfigure_successful"
+    assert entry.data[CONF_HOST] == "new.local"
+    assert entry.title == "alice 433"
+
+
+async def test_hassio_replace_keeps_custom_name(hass):
+    """Replacing a radio from discovery leaves the receiver's own name alone."""
+    entry = _radio_entry(host="old.local", port=8433, uid="radio-old")
+    entry.add_to_hass(hass)
+    hass.config_entries.async_update_entry(entry, title="alice 433")
+
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_HASSIO},
+        data=_disc(host="new.local", port=9000, uid="radio-new"),
+    )
+    with patch(VALIDATE, return_value=True):
+        await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"replaces": entry.entry_id}
+        )
+        await hass.async_block_till_done()
+
+    assert entry.unique_id == "radio-new"
+    assert entry.title == "alice 433"
