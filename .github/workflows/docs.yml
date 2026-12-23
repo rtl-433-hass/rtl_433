@@ -6,6 +6,8 @@ name: Docs
       - main
     tags:
       - "v*.*.*"
+      # A prerelease (v1.2.3-beta.1) must not replace the "latest" docs.
+      - "!v*-*"
     paths:
       - ".github/workflows/docs.yml"
       - "docs/**"
