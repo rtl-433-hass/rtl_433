@@ -1,16 +1,20 @@
-"""Resolvers for a receiver config entry's effective settings.
+"""Resolvers for a location's and its receiver's effective settings.
 
-Small pure accessors that read a receiver ``ConfigEntry``'s data/options and apply the
-"options override data, then default" precedence. ``__init__`` (setup + the
-options-update listener) uses these to build and reconfigure the coordinator;
-kept here so that wiring stays readable.
+A config entry is a **location**. Its rtl_433 server is a **receiver config
+subentry**, which owns the connection target and the radio settings. Everything
+about *sensors* (the adopted devices, the ignore list, the user mappings, the
+availability defaults) stays on the entry.
+
+Each accessor here takes whichever of the two owns the value. ``__init__`` (setup
++ the options-update listener) uses them to build and reconfigure the
+coordinator; kept here so that wiring stays readable.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigSubentry
 
 from .calibration import normalize_calibration
 from .const import (
@@ -24,12 +28,32 @@ from .const import (
     DEFAULT_AVAILABILITY_TIMEOUT,
     DEFAULT_MANAGE_SETTINGS,
     DEVICE_CALIBRATION,
+    SUBENTRY_TYPE_RECEIVER,
 )
 
 
-def _receiver_secure(entry: ConfigEntry) -> bool:
-    """Return the receiver entry's ``secure`` (wss) flag, defaulting to False."""
-    return bool(entry.data.get("secure", False))
+def receiver_subentries(entry: ConfigEntry) -> list[ConfigSubentry]:
+    """Return a location's receiver subentries, in creation order.
+
+    A location is created with exactly one, and this version sets up only a
+    location that has exactly one. A list, because Home Assistant lets the user
+    delete a subentry, and a later version may have stored more.
+    """
+    return [
+        subentry
+        for subentry in entry.subentries.values()
+        if subentry.subentry_type == SUBENTRY_TYPE_RECEIVER
+    ]
+
+
+def receiver_subentry(entry: ConfigEntry) -> ConfigSubentry:
+    """Return the location's receiver. Only for an entry known to have one."""
+    return receiver_subentries(entry)[0]
+
+
+def _receiver_secure(subentry: ConfigSubentry) -> bool:
+    """Return the receiver's ``secure`` (wss) flag, defaulting to False."""
+    return bool(subentry.data.get("secure", False))
 
 
 def _receiver_ignored_devices(entry: ConfigEntry) -> list[str]:
@@ -73,11 +97,17 @@ def _receiver_availability_timeout(entry: ConfigEntry) -> int:
 
 
 def _receiver_manage_settings(entry: ConfigEntry) -> bool:
-    """Resolve the receiver's manage-settings toggle (options > data > default)."""
+    """Resolve the manage-settings toggle (location options > receiver > default).
+
+    The add flows store it on the receiver; the options flow stores it on the
+    location, and wins.
+    """
+    receiver = next(iter(receiver_subentries(entry)), None)
+    stored = {} if receiver is None else receiver.data
     return bool(
         entry.options.get(
             CONF_MANAGE_SETTINGS,
-            entry.data.get(CONF_MANAGE_SETTINGS, DEFAULT_MANAGE_SETTINGS),
+            stored.get(CONF_MANAGE_SETTINGS, DEFAULT_MANAGE_SETTINGS),
         )
     )
 
@@ -102,22 +132,22 @@ def _calibration_map(entry: ConfigEntry) -> dict[str, dict]:
     return result
 
 
-def _receiver_connection(entry: ConfigEntry) -> tuple[Any, ...]:
+def _receiver_connection(subentry: ConfigSubentry) -> tuple[Any, ...]:
     """Return the receiver's connection target and stable identity, as a tuple.
 
     ``(host, port, path, secure, unique_id)`` — everything the coordinator's
     WebSocket connection is built from, plus the stable radio id a rebind
-    re-points the entry at. Captured as the coordinator's setup snapshot so the
-    update listener can reload the receiver when a reconfigure / discovery / rebind
-    writes a new target into ``entry.data``: those flows deliberately do not
+    re-points the receiver at. Captured as the coordinator's setup snapshot so the
+    update listener can reload the entry when a reconfigure / discovery / rebind
+    writes a new target into the subentry: those flows deliberately do not
     reload the entry themselves, because Home Assistant forbids combining a
     config-entry update listener with the reloading config-flow helpers. Only
     ever compared for equality, so the raw stored values are returned as-is.
     """
     return (
-        entry.data.get(CONF_HOST),
-        entry.data.get(CONF_PORT),
-        entry.data.get(CONF_PATH),
-        _receiver_secure(entry),
-        entry.unique_id,
+        subentry.data.get(CONF_HOST),
+        subentry.data.get(CONF_PORT),
+        subentry.data.get(CONF_PATH),
+        _receiver_secure(subentry),
+        subentry.unique_id,
     )

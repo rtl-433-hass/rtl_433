@@ -29,6 +29,8 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.util import dt as dt_util
 
+from .conftest import receiver_id, receiver_subentry
+
 # The coordinator's reachability validator, patched so no socket is opened.
 VALIDATE = "custom_components.rtl_433.coordinator.Rtl433Coordinator.validate_connection"
 
@@ -78,8 +80,20 @@ async def test_diagnostics_redacts_host_and_reports_unmatched(
     diag = await async_get_config_entry_diagnostics(hass, entry)
 
     assert diag["coordinator_loaded"] is True
-    # Host is redacted in both the entry data and the connection block.
-    assert diag["entry"]["data"][CONF_HOST] != "rtl433.local"
+    assert diag["entry"]["data"] == dict(entry.data)
+    # Host is redacted in both the stored receiver and the connection block.
+    assert diag["receivers"] == [
+        {
+            "subentry_id": receiver_id(entry),
+            "title": "rtl_433 (rtl433.local)",
+            "data": {
+                CONF_HOST: "**REDACTED**",
+                CONF_PORT: 8433,
+                CONF_PATH: "/ws",
+                "secure": False,
+            },
+        }
+    ]
     assert diag["connection"][CONF_HOST] != "secret-host.local"
     assert diag["connection"]["ws_url"] != coordinator.ws_url
     # temperature_C / humidity are mapped; only the made-up field is unmatched.
@@ -515,9 +529,8 @@ async def test_rebind_fix_flow_repoints_receiver_and_clears_issue(
     nested devices, and the unreachable card disappears.
     """
     devices = {"acurite-1": {"model": "Acurite", "fields": {}}}
-    entry = receiver_entry_builder(devices=devices)
+    entry = receiver_entry_builder(devices=devices, unique_id="radio-old")
     entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(entry, unique_id="radio-old")
 
     original_entry_id = entry.entry_id
     repairs.async_raise_receiver_unreachable(hass, entry)
@@ -557,8 +570,9 @@ async def test_rebind_fix_flow_repoints_receiver_and_clears_issue(
     # Same entry, re-pointed at the new radio with its devices intact.
     rebound = hass.config_entries.async_get_entry(original_entry_id)
     assert rebound is not None
-    assert rebound.unique_id == "radio-new"
-    assert rebound.data[CONF_HOST] == "rtl433-new.local"
+    receiver = receiver_subentry(rebound)
+    assert receiver.unique_id == "radio-new"
+    assert receiver.data[CONF_HOST] == "rtl433-new.local"
     assert rebound.data["devices"] == devices
 
     # And the unreachable card is gone.
@@ -569,9 +583,8 @@ async def test_rebind_fix_flow_cannot_connect_reshows_form(
     hass: HomeAssistant, receiver_entry_builder
 ):
     """A failed connection re-shows the form and leaves the receiver unchanged."""
-    entry = receiver_entry_builder()
+    entry = receiver_entry_builder(unique_id="radio-old")
     entry.add_to_hass(hass)
-    hass.config_entries.async_update_entry(entry, unique_id="radio-old")
 
     flow = repairs.ReceiverRadioReplaceRepairFlow(entry)
     flow.hass = hass
@@ -591,5 +604,6 @@ async def test_rebind_fix_flow_cannot_connect_reshows_form(
     assert result["errors"] == {"base": "cannot_connect"}
 
     # No rebind happened: the entry still points at the old radio/host.
-    assert entry.unique_id == "radio-old"
-    assert entry.data[CONF_HOST] == "rtl433.local"
+    receiver = receiver_subentry(entry)
+    assert receiver.unique_id == "radio-old"
+    assert receiver.data[CONF_HOST] == "rtl433.local"

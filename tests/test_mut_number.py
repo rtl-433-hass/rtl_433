@@ -27,6 +27,8 @@ class _RecordingCoordinator:
     def __init__(self, *, manage_settings: bool = True, meta: dict | None = None):
         self.manage_settings = manage_settings
         self.meta = {} if meta is None else meta
+        self.receiver_id = "sub"
+        self.receiver_identity = "receiverE:receiver:sub"
         self.calls: list[tuple] = []
         self._desired: dict = {}
 
@@ -93,9 +95,12 @@ def test_init_wires_coordinator_and_setting_and_receiver_id():
     assert ent._coordinator is coord
     # setting wired (super arg 3 -> None / dropped mutant)
     assert ent._setting is _setting(KEY_PPM_ERROR)
-    # receiver_entry_id flows into unique_id (super arg 2 -> None mutant)
-    assert "receiverXYZ" in ent.unique_id
-    assert ent.unique_id == f"receiverXYZ:hub:{_setting(KEY_PPM_ERROR).object_suffix}"
+    # receiver_entry_id is what its signals are scoped by (super arg 2 -> None mutant)
+    assert ent._receiver_entry_id == "receiverXYZ"
+    assert (
+        ent.unique_id
+        == f"receiverE:receiver:sub:{_setting(KEY_PPM_ERROR).object_suffix}"
+    )
 
 
 # --- async_set_native_value (kills set_sdr arg mutants 1-4) --------------------
@@ -158,7 +163,7 @@ async def test_setup_entry_creates_only_number_controls():
     coord = _RecordingCoordinator(meta={})
     created: list = []
     await number_mod.async_setup_entry(
-        _make_hass(coord), _FakeEntry(), lambda entities: created.extend(entities)
+        _make_hass(coord), _FakeEntry(), lambda entities, **_: created.extend(entities)
     )
     created = list(created)
     # Every created entity is a number control (kills == -> != and and -> or).
@@ -173,13 +178,14 @@ async def test_setup_entry_entities_wired_to_real_coordinator_and_receiver_id():
     coord = _RecordingCoordinator(meta={})
     created: list = []
     await number_mod.async_setup_entry(
-        _make_hass(coord), _FakeEntry(), lambda entities: created.extend(entities)
+        _make_hass(coord), _FakeEntry(), lambda entities, **_: created.extend(entities)
     )
     created = list(created)
     # coordinator=None mutant (construction arg) and hass.data->None mutant.
     assert all(e._coordinator is coord for e in created)
-    # entry.entry_id flows into each unique_id (entry_id->None mutant).
-    assert all(e.unique_id.startswith("receiverE:hub:") for e in created)
+    # entry.entry_id reaches each entity (entry_id->None mutant).
+    assert all(e._receiver_entry_id == "receiverE" for e in created)
+    assert all(e.unique_id.startswith("receiverE:receiver:sub:") for e in created)
     # setting positional arg present (setting->None / dropped mutant).
     assert all(e._setting is not None for e in created)
 
@@ -188,7 +194,7 @@ async def test_setup_entry_noop_when_not_managing():
     coord = _RecordingCoordinator(manage_settings=False)
     created: list = []
     await number_mod.async_setup_entry(
-        _make_hass(coord), _FakeEntry(), lambda entities: created.extend(entities)
+        _make_hass(coord), _FakeEntry(), lambda entities, **_: created.extend(entities)
     )
     # Guard "if not manage_settings: return" -> inverted mutant would create entities.
     assert list(created) == []

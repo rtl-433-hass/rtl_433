@@ -45,7 +45,7 @@ from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import DeviceInfo, Entity, EntityCategory
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.util import dt as dt_util
@@ -65,6 +65,7 @@ from .const import (
     DEVICE_FIELDS,
     DOMAIN,
     MANUFACTURER,
+    is_link_field,
     signal_device_update,
     signal_new_device,
     signal_receiver_availability,
@@ -99,6 +100,26 @@ def restored_event_time(stored: dict[str, Any]) -> datetime | None:
 def stored_event_time(value_time: datetime | None) -> str | None:
     """Return ``value_time`` in the form restore data persists it."""
     return value_time.isoformat() if value_time is not None else None
+
+
+def field_unique_id(
+    location_id: str, device_key: str, receiver_id: str, descriptor: FieldDescriptor
+) -> str:
+    """Return the ``unique_id`` of one device field.
+
+    ``{location_entry_id}:{device_key}:{object_suffix}``, except for a **link**
+    field (``rssi`` / ``snr`` / ``last_seen``): how well a receiver hears a sensor
+    is a measurement of that receiver, so its id also names the receiver. That
+    segment goes before the suffix, which keeps the suffix last for the code that
+    reads it, and the ``{entry_id}:{device_key}:`` prefix intact for
+    ``device_replace.py``.
+
+    The entity and the platform helper's duplicate check both call this, so they
+    cannot disagree.
+    """
+    if is_link_field(descriptor.field_key):
+        return f"{location_id}:{device_key}:{receiver_id}:{descriptor.object_suffix}"
+    return f"{location_id}:{device_key}:{descriptor.object_suffix}"
 
 
 def _resolve_entity_category(value: str | None) -> EntityCategory | None:
@@ -167,8 +188,8 @@ class Rtl433Entity(RestoreEntity):
 
         # Instance-scoped unique_id: scoping by the parent receiver entry id means two
         # receivers observing the same model+id never collide.
-        self._attr_unique_id = (
-            f"{receiver_entry_id}:{device_key}:{descriptor.object_suffix}"
+        self._attr_unique_id = field_unique_id(
+            receiver_entry_id, device_key, coordinator.receiver_id, descriptor
         )
 
         # Per-field entity metadata common to both platforms. ``_attr_name`` is a
@@ -192,7 +213,7 @@ class Rtl433Entity(RestoreEntity):
             model=model or None,
             serial_number=identity_suffix(model, device_key),
             manufacturer=MANUFACTURER,
-            # The receiver device is registered by ``async_setup_entry`` before any
+            # The location device is registered by ``async_setup_entry`` before any
             # platform is forwarded, so the lookup always resolves; ``via_device``
             # (the identifier tuple) is deprecated and gone from ``DeviceInfo``.
             via_device_id=dr.async_get_device_id_by_identifier(
@@ -555,7 +576,7 @@ class Rtl433ReceiverEntity(Entity):
         self._coordinator = coordinator
         self._receiver_entry_id = receiver_entry_id
         self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, receiver_entry_id)},
+            identifiers={(DOMAIN, coordinator.receiver_identity)},
         )
         self._unsub_receiver: Callable[[], None] | None = None
         self._unsub_receiver_availability: Callable[[], None] | None = None
@@ -596,7 +617,7 @@ class Rtl433ReceiverControl(Rtl433ReceiverEntity):
     (alongside the matching HA entity mixin) so the four concerns common to every
     control live in one place: attachment to the receiver device (inherited from
     :class:`Rtl433ReceiverEntity`), the :data:`EntityCategory.CONFIG` category, the
-    stable unique_id ``f"{receiver_entry_id}:hub:{object_suffix}"``, and the
+    stable unique_id ``f"{receiver_identity}:{object_suffix}"``, and the
     device-relative entity name — all sourced from the field's
     :class:`~custom_components.rtl_433.sdr_settings.SdrSetting`.
 
@@ -617,7 +638,9 @@ class Rtl433ReceiverControl(Rtl433ReceiverEntity):
         """Attach to the receiver device and adopt the setting's identity/name."""
         super().__init__(coordinator, receiver_entry_id)
         self._setting = setting
-        self._attr_unique_id = f"{receiver_entry_id}:hub:{setting.object_suffix}"
+        self._attr_unique_id = (
+            f"{coordinator.receiver_identity}:{setting.object_suffix}"
+        )
         self._attr_name = setting.name
 
     @property
@@ -634,7 +657,7 @@ class Rtl433ReceiverControl(Rtl433ReceiverEntity):
 async def async_setup_receiver_controls(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
     platform: str,
     control_cls: Callable[[Rtl433Coordinator, str, SdrSetting], Rtl433ReceiverControl],
 ) -> None:
@@ -650,9 +673,13 @@ async def async_setup_receiver_controls(
     if not coordinator.manage_settings:
         return
     async_add_entities(
-        control_cls(coordinator, entry.entry_id, setting)
-        for setting in SDR_SETTINGS
-        if setting.platform == platform and setting.capability(coordinator.meta)
+        (
+            control_cls(coordinator, entry.entry_id, setting)
+            for setting in SDR_SETTINGS
+            if setting.platform == platform and setting.capability(coordinator.meta)
+        ),
+        # Without it, adding the entity moves the receiver device to the location.
+        config_subentry_id=coordinator.receiver_id,
     )
 
 
@@ -746,7 +773,7 @@ async def async_upsert_event_types(
 async def async_setup_receiver_platform(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
     platform: str,
     entity_cls: Callable[..., Rtl433Entity],
     per_device_factory: Callable[[Rtl433Coordinator, str, str, str], Rtl433Entity]
@@ -842,7 +869,9 @@ async def async_setup_receiver_platform(
             # known consumption field(s), overriding the library descriptor.
             if calibration is not None and field_key in CONSUMPTION_FIELD_KEYS:
                 descriptor = _apply_calibration(descriptor, calibration)
-            unique_id = f"{entry.entry_id}:{device_key}:{descriptor.object_suffix}"
+            unique_id = field_unique_id(
+                entry.entry_id, device_key, coordinator.receiver_id, descriptor
+            )
             if unique_id in seen:
                 continue
             seen.add(unique_id)

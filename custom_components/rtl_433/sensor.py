@@ -38,12 +38,12 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory
-from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoredExtraData
 from homeassistant.util import dt as dt_util
 from homeassistant.util.enum import try_parse_enum
 
-from .const import DOMAIN, signal_receiver_noise
+from .const import DOMAIN, LAST_SEEN_FIELD, signal_receiver_noise
 from .entity import (
     RESTORE_EVENT_TIME,
     Rtl433Entity,
@@ -299,12 +299,8 @@ class Rtl433Sensor(Rtl433Entity, RestoreSensor):
 # --------------------------------------------------------------------------- #
 # Per-device synthetic "Last seen" timestamp sensor.                           #
 # --------------------------------------------------------------------------- #
-# Sentinel field_key that no rtl_433 event can carry, so the base's
-# field-driven _apply_value path is never triggered for this entity.
-_LAST_SEEN_FIELD = "__last_seen__"
-
 LAST_SEEN_DESCRIPTOR = FieldDescriptor(
-    field_key=_LAST_SEEN_FIELD,
+    field_key=LAST_SEEN_FIELD,
     platform="sensor",
     name="Last seen",
     object_suffix="last_seen",
@@ -637,7 +633,7 @@ class Rtl433ReceiverSensor(Rtl433ReceiverEntity, SensorEntity):
         """Initialize identity and entity-description fields from ``desc``."""
         super().__init__(coordinator, receiver_entry_id)
         self._desc = desc
-        self._attr_unique_id = f"{receiver_entry_id}:hub:{desc.suffix}"
+        self._attr_unique_id = f"{coordinator.receiver_identity}:{desc.suffix}"
         self._attr_name = desc.name
         self._attr_device_class = desc.device_class
         self._attr_native_unit_of_measurement = desc.native_unit
@@ -690,7 +686,7 @@ class Rtl433ReceiverSensor(Rtl433ReceiverEntity, SensorEntity):
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
+    async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up rtl_433 sensors for the receiver config entry.
 
@@ -699,9 +695,12 @@ async def async_setup_entry(
     coordinator = hass.data[DOMAIN][entry.entry_id]
     managed = coordinator.manage_settings
     async_add_entities(
-        Rtl433ReceiverSensor(coordinator, entry.entry_id, desc)
-        for desc in RECEIVER_SENSORS
-        if not (managed and desc.folded_when_managing)
+        (
+            Rtl433ReceiverSensor(coordinator, entry.entry_id, desc)
+            for desc in RECEIVER_SENSORS
+            if not (managed and desc.folded_when_managing)
+        ),
+        config_subentry_id=coordinator.receiver_id,
     )
     await async_setup_receiver_platform(
         hass,

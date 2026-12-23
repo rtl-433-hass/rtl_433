@@ -61,6 +61,7 @@ from .const import (
 )
 from .coordinator import CannotConnect, Rtl433Coordinator
 from .id_change import ISSUE_ID_CHANGED, DeviceIdChangedRepairFlow
+from .receiver_settings import receiver_subentry
 from .sdr_settings import KEY_SAMPLE_RATE
 
 # How often reachability is evaluated. Aligned to be responsive without being
@@ -441,10 +442,11 @@ class ReceiverRadioReplaceRepairFlow(RepairsFlow):
 
     async def async_step_confirm(self, user_input: dict[str, Any] | None = None) -> Any:
         entry = self._entry
-        data = entry.data
+        receiver = receiver_subentry(entry)
+        data = receiver.data
         schema = vol.Schema(
             {
-                vol.Optional(CONF_RADIO_ID, default=entry.unique_id or ""): str,
+                vol.Optional(CONF_RADIO_ID, default=receiver.unique_id or ""): str,
                 vol.Required(CONF_HOST, default=data.get(CONF_HOST, "")): str,
                 vol.Required(CONF_PORT, default=data.get(CONF_PORT, DEFAULT_PORT)): int,
                 vol.Required(CONF_PATH, default=data.get(CONF_PATH, DEFAULT_PATH)): str,
@@ -468,7 +470,7 @@ class ReceiverRadioReplaceRepairFlow(RepairsFlow):
                     description_placeholders={"title": entry.title},
                 )
             new_uid = (user_input.get(CONF_RADIO_ID) or "").strip() or (
-                entry.unique_id or ""
+                receiver.unique_id or ""
             )
             status = await async_rebind_receiver(
                 self.hass,
