@@ -223,9 +223,33 @@
       "title": "rtl_433 server unreachable: {title}",
       "fix_flow": {
         "step": {
-          "confirm": {
+          "init": {
             "title": "rtl_433 server unreachable",
-            "description": "Home Assistant cannot reach the configured rtl_433 server. If you replaced the radio, enter the replacement's ID (its unique_id from the add-on log/status) and connection details below to re-point this receiver — your devices and history are preserved. If the server is just temporarily down, leave the fields unchanged and submit to retry; the card also clears automatically once the connection is restored.",
+            "description": "Home Assistant lost its connection to the rtl_433 server for {title} at **{since}**, and cannot reach it at **{address}**. It is probably turned off or restarting, so check that first. Home Assistant keeps trying, and this repair clears itself once the connection is back.",
+            "menu_options": {
+              "retry": "Try to connect again",
+              "confirm": "The server moved, or I replaced the radio"
+            }
+          },
+          "never_connected": {
+            "title": "rtl_433 server unreachable",
+            "description": "Home Assistant has not been able to connect to the rtl_433 server for {title} at **{address}** since this receiver was last loaded, for example when Home Assistant started. It is probably turned off or restarting, so check that first. Home Assistant keeps trying, and this repair clears itself once the connection is back.",
+            "menu_options": {
+              "retry": "Try to connect again",
+              "confirm": "The server moved, or I replaced the radio"
+            }
+          },
+          "retry_failed": {
+            "title": "Still cannot connect",
+            "description": "The rtl_433 server for {title} did not answer at **{address}**. Check that the computer running it is on and that rtl_433 has started. Home Assistant keeps trying, and this repair clears itself once the connection is back.",
+            "menu_options": {
+              "retry": "Try to connect again",
+              "confirm": "The server moved, or I replaced the radio"
+            }
+          },
+          "confirm": {
+            "title": "Change the connection",
+            "description": "Only change these settings for {title} if the rtl_433 server has a new address, or you replaced its radio. For a replaced radio, also enter the new radio's ID (its unique_id from the add-on log/status). Your devices and history are preserved.",
             "data": {
               "radio_id": "New radio ID (unique_id)",
               "host": "Host",
@@ -234,7 +258,7 @@
               "secure": "Secure (use wss://)"
             },
             "data_description": {
-              "radio_id": "The replacement radio's stable ID. Leave unchanged to keep the current radio and simply retry.",
+              "radio_id": "The replacement radio's stable ID. Leave unchanged to keep the current radio.",
               "host": "Hostname or IP address of the rtl_433 server.",
               "port": "TCP port of the rtl_433 HTTP server (default 8433).",
               "path": "WebSocket endpoint path on the server (default /ws).",

@@ -4,7 +4,9 @@ Scope is deliberately tight: repairs cover only *genuinely
 actionable* problems, not speculative ones). Three receiver-scoped issues live here:
 
 - **server unreachable** — raised when a receiver's WebSocket coordinator has been
-  unable to stay connected, cleared automatically the moment it comes back.
+  unable to stay connected, cleared automatically the moment it comes back. Its
+  fix flow says when the connection was lost, then offers to *try again* or to
+  *change the connection* for a server that moved or a radio that was replaced.
 - **sample rate low for band** — an advisory raised when a *single* high-band
   frequency (>= 800 MHz) is left at the bare default sample rate. Its fix flow is
   a two-option menu: *apply* rtl_433's own 1.024 MS/s default (persisted via
@@ -44,8 +46,9 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.util import dt as dt_util
 
-from .config_flow import CONF_SECURE, async_rebind_receiver
+from .config_flow import CONF_SECURE, async_rebind_receiver, retitle_receiver
 from .const import (
     CONF_EVENT_TIME_DISMISSED,
     CONF_HOST,
@@ -424,20 +427,102 @@ def async_track_receiver_reachability(
     )
 
 
-class ReceiverRadioReplaceRepairFlow(RepairsFlow):
-    """Fix flow for an unreachable receiver: re-point it at a replacement radio.
+def _format_local_time(when: datetime) -> str:
+    """Return ``when`` as a date and time in Home Assistant's time zone."""
+    return dt_util.as_local(when).strftime("%Y-%m-%d %H:%M:%S")
 
-    The dead radio is exactly what raised this issue, so this is the natural
-    recovery surface. Leaving the fields unchanged simply revalidates and clears
-    the card; entering a new radio id re-points the receiver (preserving entry_id, so
-    devices/entities/history survive) via the shared rebind helper.
+
+class ReceiverRadioReplaceRepairFlow(RepairsFlow):
+    """Fix flow for an unreachable receiver: wait, retry, or re-point it.
+
+    The usual cause is a server that is down or restarting, so the flow opens on
+    a menu that says so and when the connection was lost, rather than on a form
+    inviting the user to change settings that are most likely correct:
+
+    - **retry** tests the saved address and reloads the receiver if it answers.
+    - **confirm** is the connection form, for a server that moved or a radio that
+      was replaced. A new radio id re-points the receiver (preserving entry_id,
+      so devices/entities/history survive) via the shared rebind helper.
+
+    The menu has three step ids because each needs its own translated text: the
+    connection was lost (``init``), it was never made (``never_connected``), or a
+    retry just failed (``retry_failed``; a menu cannot show form errors).
     """
 
     def __init__(self, entry: ConfigEntry) -> None:
         self._entry = entry
 
+    def _coordinator(self) -> Rtl433Coordinator | None:
+        """Return the receiver's coordinator, looked up afresh.
+
+        A reload replaces it, and the dialog can stay open across one.
+        """
+        return self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id)
+
+    def _show_menu(self, step_id: str, **placeholders: str) -> Any:
+        """Show the retry / change-connection menu under ``step_id``'s text."""
+        data = self._entry.data
+        return self.async_show_menu(
+            step_id=step_id,
+            menu_options=["retry", "confirm"],
+            description_placeholders={
+                "title": self._entry.title,
+                "address": f"{data[CONF_HOST]}:{data[CONF_PORT]}",
+                **placeholders,
+            },
+        )
+
+    def _finish(self) -> Any:
+        """Clear the card and complete the flow."""
+        async_clear_receiver_unreachable(self.hass, self._entry)
+        return self.async_create_entry(title="", data={})
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> Any:
-        return await self.async_step_confirm()
+        coordinator = self._coordinator()
+        if coordinator is None:
+            # Not loaded, so nothing knows about an outage; the form still works.
+            return await self.async_step_confirm()
+        since = coordinator.disconnected_since
+        if since is None:
+            # Reconnected since the card was drawn; the next poll would clear it.
+            return self._finish()
+        if not coordinator.ever_connected:
+            return await self.async_step_never_connected()
+        return self._show_menu("init", since=_format_local_time(since))
+
+    async def async_step_never_connected(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Show the menu for a receiver with no connection to have lost."""
+        return self._show_menu("never_connected")
+
+    async def async_step_retry_failed(
+        self, user_input: dict[str, Any] | None = None
+    ) -> Any:
+        """Show the menu again after a retry that did not connect."""
+        return self._show_menu("retry_failed")
+
+    async def async_step_retry(self, user_input: dict[str, Any] | None = None) -> Any:
+        """Test the saved address, and reconnect now if the server answers."""
+        entry = self._entry
+        data = entry.data
+        try:
+            await Rtl433Coordinator.validate_connection(
+                self.hass,
+                data[CONF_HOST],
+                data[CONF_PORT],
+                data[CONF_PATH],
+                secure=data.get(CONF_SECURE, False),
+            )
+        except CannotConnect:
+            return await self.async_step_retry_failed()
+        coordinator = self._coordinator()
+        if coordinator is None or not coordinator.connected:
+            # The client may be up to a minute from its next attempt, long enough
+            # for the reachability poll to raise the card again. Nothing on the
+            # entry changed, so the update listener will not reload it for us.
+            self.hass.config_entries.async_schedule_reload(entry.entry_id)
+        return self._finish()
 
     async def async_step_confirm(self, user_input: dict[str, Any] | None = None) -> Any:
         entry = self._entry
@@ -480,7 +565,7 @@ class ReceiverRadioReplaceRepairFlow(RepairsFlow):
                     CONF_PATH: path,
                     CONF_SECURE: secure,
                 },
-                title=f"rtl_433 ({host})",
+                title=retitle_receiver(entry, host, port),
             )
             if status == "already_configured":
                 return self.async_show_form(
@@ -489,8 +574,7 @@ class ReceiverRadioReplaceRepairFlow(RepairsFlow):
                     errors={"base": "id_in_use"},
                     description_placeholders={"title": entry.title},
                 )
-            async_clear_receiver_unreachable(self.hass, entry)
-            return self.async_create_entry(title="", data={})
+            return self._finish()
 
         return self.async_show_form(
             step_id="confirm",
@@ -589,8 +673,8 @@ async def async_create_fix_flow(
 ) -> RepairsFlow:
     """Return the repair flow for an issue.
 
-    The ``server_unreachable`` issue gets an actionable rebind flow (the dead
-    radio is what raised it, so this is the natural recovery surface). The
+    The ``server_unreachable`` issue gets a menu that either *retries* the saved
+    address or opens the connection form to *re-point* the receiver. The
     ``sample_rate_low_for_band`` advisory gets a two-option menu flow that either
     *applies* the recommended 1.024 MS/s rate or *keeps* the current rate and
     durably silences the advisory for the receiver. ``event_time_unusable`` gets a

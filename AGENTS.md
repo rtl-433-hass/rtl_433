@@ -283,8 +283,8 @@ The integration is **rfxtrx-style**, not Battery-Notes-style:
   aborts `already_configured` when the target id is owned by a *populated* entry,
   and adopts-and-deletes an *empty orphan* entry that already holds the target id
   (the duplicate Supervisor discovery may auto-create on a new `host:port`). The
-  same helper backs the discovery `hassio_replace` step and the rebind form
-  embedded in the `server_unreachable` repair fix flow (`repairs.py`).
+  same helper backs the discovery `hassio_replace` step and the connection form
+  (the `confirm` step) in the `server_unreachable` repair fix flow (`repairs.py`).
 - **The update listener is the *only* place that reloads a receiver entry.** Home
   Assistant deprecated pairing a config-entry update listener with the reloading
   config-flow helpers in 2026.6 (it double-reloads and races; it becomes an error
@@ -298,6 +298,8 @@ The integration is **rfxtrx-style**, not Battery-Notes-style:
   when it differs — the same snapshot-vs-live pattern as `manage_settings` /
   `calibration_snapshot` / `user_mappings_snapshot`. Never reintroduce a
   flow-side reload.
+  The one exception is that repair's `retry` step, which reloads **without writing
+  the entry**: the listener never fires, so there is nothing to double-reload.
 - **Config-flow sources and dual identity scheme.** `Rtl433ConfigFlow` supports
   `user` (manual add), `reconfigure`, and `hassio` (Supervisor add-on discovery),
   plus the options flow above. Two `unique_id` schemes coexist:
@@ -820,7 +822,8 @@ working connection to the server. End-user docs live in
   restart does not raise one. Keep this delay on notifications; entities must
   become unavailable immediately.
 - **`_disconnected_since` is reporting only.** It feeds the reconnect log line's
-  outage duration and the diagnostics dump. Nothing about availability reads it.
+  outage duration, the diagnostics dump, and the time shown in the "server
+  unreachable" repair. Nothing about availability reads it.
 - **Every device entity reads it.** `Rtl433Entity.available` short-circuits on it
   *before* the silence check, and `Rtl433LastSeenSensor` routes through it too.
   **Never-expire devices are not exempt** — that exemption is from *silence*, not
