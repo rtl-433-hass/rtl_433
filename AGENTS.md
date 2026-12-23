@@ -691,17 +691,34 @@ because these are the contracts the integration relies on:
   - **Never write each replayed frame.** A reconnect backlog arrives within
     milliseconds; writing each step records minutes of readings all stamped
     "now". Adopted replays are written once, `REPLAY_WRITE_DELAY` after the
-    first, and not at all when the value did not change (a `force_update`
-    sensor would otherwise record a duplicate per reconnect). A live write
-    cancels the pending one.
+    first, and only when the value changed or was just confirmed (a
+    `force_update` sensor would otherwise record a duplicate per reconnect). A
+    live write cancels the pending one.
 
   The backlog usually lands before the platforms are set up, so
   `async_added_to_hass` weighs the coordinator's cached replayed frame against
   the restored value; `__init__` seeds from a *live* cached frame only.
-  Detect-only `clear_delay` binary sensors refuse replays outright
-  (`_accepts_replay`); `Rtl433Event` and the Last seen sensor replace
-  `_handle_dispatch` and never adopt one. A watchdog `is_repaint`
-  only re-writes availability and never re-applies the cached value.
+  Detect-only `clear_delay` binary sensors and `Rtl433Event` refuse replays
+  outright (`_accepts_replay`). For events this is required, not redundant with
+  their own `_handle_dispatch`: `async_added_to_hass` adopts the cached replay
+  through the base class, which an event entity cannot do, so without it the
+  entity fails to load. A watchdog `is_repaint` only re-writes availability and
+  never re-applies the cached value.
+- **A restored measurement must be confirmed before it is shown**
+  (`Rtl433Sensor._requires_session_frame`, `Rtl433Entity._heard_this_session`).
+  After a hard reboot the restore data can be older than the last recorded
+  state, so publishing it writes a false reading. A `Rtl433Sensor` with a finite
+  timeout stays unavailable until a live frame, or a replay at least as new as
+  the held value **and** within the silence timeout. Rules that must survive
+  refactors:
+  - **An equal-time replay confirms.** The server replays in order, so if nothing
+    newer follows, the restored value is its latest reading.
+  - **The age limit stays.** Without it, a device that died hours ago comes back
+    as current for a full timeout after every restart.
+  - **A reload is not a restart.** `ReceiverSession` (`coordinator/base.py`, on
+    `hass.data[DOMAIN][DATA_SESSION]`) carries `last_seen` and the confirmed
+    entities across a reload, in memory only. Carry both or neither: confirmed
+    values with a fresh `last_seen` would bring a silent device back.
 - **Post-connection device-registration gate** (HA-side, `_events.py`
   `_on_client_event` / `_maybe_register_device`, `_connection_time`,
   `DISCOVERY_BACKLOG_GRACE`). Distinct from the replay/event
@@ -838,6 +855,9 @@ working connection to the server. End-user docs live in
 - **The clock starts at `async_start`,** not at the first drop, so a Home
   Assistant restart while the server is down expires the restored states at once
   instead of leaving them available forever.
+- **The silence check repaints even with no cached frame.** A device not heard
+  since startup or a reload has no `coordinator.devices` entry, so `_async_watchdog`
+  dispatches an empty `is_repaint` event; otherwise its state outlives the timeout.
 - **Check availability on state reads; dispatch on connection changes.** Entities evaluate `receiver_available` on every
   state read, so it is always correct; the coordinator only *repaints*. The
   disconnect edge and the connect edge each call it, and each watchdog tick

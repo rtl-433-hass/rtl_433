@@ -797,7 +797,7 @@ async def test_unavailable_without_last_seen(hass, receiver_entry_builder):
 
 
 async def test_available_baseline_on_startup_before_event(hass, receiver_entry_builder):
-    """On startup, entities baseline last_seen to now so they start available."""
+    """Startup baselines last_seen, but a measurement stays unpublished."""
     device_key = "Acurite-606TX-42"
     start = dt_util.utcnow()
     with freeze_time(start):
@@ -817,9 +817,9 @@ async def test_available_baseline_on_startup_before_event(hass, receiver_entry_b
     temp_eid = ent_reg.async_get_entity_id(
         "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:T"
     )
-    # Without any live event, the entity should start available (baseline)
+    # The baseline exists, but it must not publish a measurement that was never heard.
     state = hass.states.get(temp_eid)
-    assert state.state != "unavailable"
+    assert state.state == "unavailable"
     # coordinator.last_seen must have been set (the baseline write)
     assert device_key in coordinator.last_seen
     assert coordinator.available.get(device_key) is True

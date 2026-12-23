@@ -53,6 +53,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from pyrtl_433.availability import is_event_driven, known_field_keys
+from pyrtl_433.normalizer import NormalizedEvent
 
 from homeassistant.core import callback
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -314,12 +315,14 @@ class _AvailabilityMixin:
                     device_key,
                     timeout,
                 )
-                normalized = self.devices.get(device_key)
-                if normalized is not None:
-                    # A watchdog re-paint of the cached event is not a replay (so
-                    # measurement entities re-read availability), but it is also not
-                    # a transmission: ``is_repaint`` tells ``Rtl433Event`` not to
-                    # (re-)fire the stale cached value as a fresh event.
-                    self._dispatch(
-                        device_key, normalized, is_replay=False, is_repaint=True
-                    )
+                # A device not heard since startup or a reload has no cached
+                # event, but its entities still have to re-read availability, so
+                # an empty one stands in for it.
+                normalized = self.devices.get(device_key) or NormalizedEvent(
+                    device_key=device_key, model=""
+                )
+                # A watchdog re-paint of the cached event is not a replay (so
+                # measurement entities re-read availability), but it is also not
+                # a transmission: ``is_repaint`` tells ``Rtl433Event`` not to
+                # (re-)fire the stale cached value as a fresh event.
+                self._dispatch(device_key, normalized, is_replay=False, is_repaint=True)

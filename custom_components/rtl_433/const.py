@@ -208,6 +208,10 @@ DATA_ENTRY_LIBRARY: Final = "_entry_library"
 # Warmed once during receiver setup, because both accessors do file I/O on first use,
 # so the discovery payload can preview a field's entity without awaiting.
 DATA_ENTITY_META: Final = "_entity_meta"
+# Key under ``hass.data[DOMAIN]`` holding what each receiver has heard since Home
+# Assistant started, ``{entry_id: ReceiverSession}``. It outlives a config-entry
+# reload (which rebuilds the coordinator) but not a restart.
+DATA_SESSION: Final = "_session"
 
 # --- Defaults ---------------------------------------------------------------
 # Default rtl_433 HTTP server port (the documented "-F http" default).

@@ -148,13 +148,15 @@ flowchart TD
     H -- Yes --> I{"At least as new as<br/>the value we hold?"}
     I -- No --> X1
     I -- Yes --> J[Convert and store the value]
-    J --> K{Did the value change?}
+    J --> K{"Did the value change, or<br/>was it just confirmed?"}
     K -- No --> X1
     K -- Yes --> L(["Write the state<br/>within 1 second"])
 ```
 
 - A live message without this entity's field still triggers a write, because the
   device was heard and its availability may have changed.
+- A replay **confirms** a restored value if the reading is within the device's
+  timeout. See [Startup or Reload](#startup-or-reload).
 - Replayed changes wait up to one second so that a burst is recorded once, as its
   newest value. A live message in that time replaces the wait.
 
@@ -230,14 +232,10 @@ flowchart TD
     B -- Yes --> X1[/Nothing changes/]
     B -- No --> C{"Silent for longer<br/>than its timeout?"}
     C -- No --> X1
-    C -- Yes --> D{"Any message from it<br/>since startup?"}
-    D -- Yes --> E["Entities become<br/>unavailable"]
-    D -- No --> F["Entities are not rewritten,<br/>so the old value stays"]
+    C -- Yes --> E["Entities become<br/>unavailable"]
 ```
 
 - A device can become unavailable up to 30 seconds after its timeout.
-- In the last case, the old value stays until something else rewrites the entity,
-  such as the receiver reconnecting.
 - **Last seen** keeps showing its time.
 
 ### Connection Changes
@@ -275,14 +273,22 @@ You can change the delay for each device in **Device settings**.
 ```mermaid
 flowchart TD
     A([Home Assistant starts<br/>or the receiver reloads]) --> B["Restore saved values"]
-    B --> C["Start each device's<br/>timeout from now"]
-    C --> D{"Replay at least as new as<br/>the saved value?"}
-    D -- Yes --> E[Use the replayed value]
-    D -- No --> F[Keep the saved value]
+    B --> C{"Measurement sensor<br/>that can expire?"}
+    C -- No --> D["Show the saved value"]
+    C -- Yes --> E{"Was this a reload, and the<br/>value already confirmed?"}
+    E -- Yes --> F["Show the saved value until<br/>its original timeout"]
+    E -- No --> G["Unavailable until<br/>a message arrives"]
+    G -- Live message --> H["Show the reading"]
+    G -- Replay --> I{"At least as new as the saved<br/>value, and within the timeout?"}
+    I -- Yes --> H
+    I -- No --> J["Stay unavailable"]
 ```
 
-- A restored value shows for at least one full timeout, even if the device has
-  stopped transmitting.
+- After a crash, the saved value can be older than the last one recorded, which is
+  why a measurement waits to be confirmed.
+- A restart starts each device's timeout again. A reload does not.
+- Contacts and event entities also use the timeout, but show their saved state
+  without waiting.
 - Motion sensors with a timer are not restored as on, because the timer does not
   survive a restart.
 

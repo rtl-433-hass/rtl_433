@@ -210,6 +210,14 @@ class Rtl433Entity(RestoreEntity):
         # means unknown: no value yet, restore data that predates it, or a
         # server that sends no timestamps.
         self._value_time: datetime | None = None
+        # True once a frame received in this process confirmed the value: a live
+        # transmission, or a replay at least as new as what restore held and
+        # still within the silence timeout. A value that exists only because it
+        # was restored may be older than the last one recorded (Home Assistant
+        # dumps restore state every 15 minutes and skips that dump on a hard
+        # reboot), so a measurement stays unavailable until this flips rather
+        # than being written into the Recorder at the reconnect clock.
+        self._heard_this_session = False
         self._unsub_replay_write: CALLBACK_TYPE | None = None
 
     # ------------------------------------------------------------------ #
@@ -230,10 +238,20 @@ class Rtl433Entity(RestoreEntity):
         * **Per-device silence.** Mirrors the coordinator's watchdog logic but
           evaluated lazily so the value is correct between watchdog ticks too. On
           startup the entity baselines ``last_seen`` to "now" (see
-          :meth:`async_added_to_hass`), so a restored entity reads available until
-          the timeout elapses. A timeout of ``0`` is never-expire: once the device
-          has been seen at least once it stays available indefinitely (still
-          unavailable when never seen).
+          :meth:`async_added_to_hass`), so a restored never-expire device reads
+          available until it is heard again. A timeout of ``0`` is never-expire:
+          once the device has been seen at least once it stays available
+          indefinitely (still unavailable when never seen).
+        * **This session.** A measurement sensor with a finite timeout also
+          requires a frame received in this process (see
+          :meth:`_requires_session_frame`). The startup baseline would otherwise
+          make a restored temperature look current for the whole timeout, and
+          the receiver-availability repaint would record that old number with a
+          new timestamp. Never-expire devices are exempt: their restored state
+          is the state, not a stale sample of a fast series. Event and binary
+          sensors are exempt too: a contact's restored open/closed *is* the
+          state, and an event entity that started ``unavailable`` would swallow
+          the first real press (device triggers ignore that transition).
 
         Routes through the coordinator's ``_effective_timeout`` so the
         device-class-aware resolution (and never-expire) is identical to the
@@ -247,7 +265,18 @@ class Rtl433Entity(RestoreEntity):
         timeout = self._coordinator._effective_timeout(self._device_key)
         if timeout == AVAILABILITY_TIMEOUT_NEVER:
             return True
+        if self._requires_session_frame() and not self._heard_this_session:
+            return False
         return (dt_util.utcnow() - last_seen) <= timedelta(seconds=timeout)
+
+    def _requires_session_frame(self) -> bool:
+        """Whether a finite timeout also requires a frame from this process.
+
+        Measurement sensors override this. Everyone else keeps the restored
+        state visible: an event entity must start available so the first press
+        is not dropped, and a binary sensor's restored value is the state.
+        """
+        return False
 
     # ------------------------------------------------------------------ #
     # Lifecycle                                                          #
@@ -261,21 +290,29 @@ class Rtl433Entity(RestoreEntity):
         # baseline it to now so the restored state shows until the timeout
         # elapses instead of reading unavailable immediately. A real event
         # overwrites this with its true timestamp.
-        if self._device_key not in self._coordinator.last_seen:
-            self._coordinator.last_seen[self._device_key] = dt_util.utcnow()
-            self._coordinator.available[self._device_key] = True
+        # After a reload the time from before it is kept, so a device that had
+        # already gone silent does not get a fresh timeout.
+        self._coordinator.last_seen.setdefault(self._device_key, dt_util.utcnow())
+        self._coordinator.available.setdefault(self._device_key, True)
 
         # Let the subclass re-apply its restored value (if any).
         await self._async_restore_state()
+        # On a reload that value is the one the entity just held, not a snapshot
+        # that may predate it, so it stays confirmed if it was before.
+        if self._descriptor.object_suffix in self._coordinator.session.heard.get(
+            self._device_key, ()
+        ):
+            self._heard_this_session = True
 
         # The server's reconnect backlog usually arrives before the platforms
         # are set up, so the coordinator's cached frame for this device may be a
         # replay that is newer than the value just restored -- a door that
-        # opened while Home Assistant was restarting. Adopt it now; Home
-        # Assistant writes the first state right after this method returns.
+        # opened while Home Assistant was restarting. Adopt it now. Home
+        # Assistant writes the first state when this method returns, so do not
+        # schedule a second write.
         cached = self._coordinator.devices.get(self._device_key)
-        if cached is not None and cached.is_replay and self._replay_is_newer(cached):
-            self._adopt_frame(cached)
+        if cached is not None and cached.is_replay:
+            self._adopt_replay(cached, schedule_write=False)
 
         self._unsub_dispatcher = async_dispatcher_connect(
             self.hass,
@@ -330,25 +367,57 @@ class Rtl433Entity(RestoreEntity):
             self.async_write_ha_state()
             return
         if event.is_replay:
-            self._handle_replay(event)
+            self._adopt_replay(event)
             return
         if self._descriptor.field_key in event.fields:
             self._adopt_frame(event)
+            self._mark_heard()
         # A live write supersedes a replayed value still waiting to be written.
         self._cancel_replay_write()
         self.async_write_ha_state()
 
-    def _handle_replay(self, event: NormalizedEvent) -> None:
-        """Adopt a replayed frame that is newer than the held value."""
+    def _adopt_replay(
+        self, event: NormalizedEvent, *, schedule_write: bool = True
+    ) -> None:
+        """Adopt a replay that is at least as new as the held value.
+
+        The server replays in order, so a frame as new as the held value that
+        nothing newer follows is the server's latest reading: it confirms a
+        restored value even when the number is the same. A reading older than
+        the silence timeout confirms nothing, because the device would be
+        unavailable by now had Home Assistant kept running. Its value is still
+        adopted, for comparison with later frames.
+
+        Written when the value changed or was just confirmed. Anything else is
+        the already-delivered tail of the backlog, and writing it would add a
+        row on every reconnect for a ``force_update`` sensor.
+        """
         if not self._replay_is_newer(event):
             return
         before = self._current_value()
+        was_heard = self._heard_this_session
         self._adopt_frame(event)
-        # Re-adopting the value already shown (the already-delivered tail of the
-        # backlog) is not a state change; writing it anyway would add a row on
-        # every reconnect for a ``force_update`` sensor.
-        if self._current_value() != before:
+        if self._within_silence_timeout(event.event_time):
+            self._mark_heard()
+        confirmed = self._heard_this_session and not was_heard
+        if schedule_write and (confirmed or self._current_value() != before):
             self._schedule_replay_write()
+
+    def _mark_heard(self) -> None:
+        """Record, for this entity and any reload of it, that its value is confirmed."""
+        self._heard_this_session = True
+        self._coordinator.session.heard.setdefault(self._device_key, set()).add(
+            self._descriptor.object_suffix
+        )
+
+    def _within_silence_timeout(self, when: datetime | None) -> bool:
+        """Whether a reading sent at ``when`` is recent enough to be current."""
+        timeout = self._coordinator._effective_timeout(self._device_key)
+        if timeout == AVAILABILITY_TIMEOUT_NEVER:
+            return True
+        return when is not None and dt_util.utcnow() - when <= timedelta(
+            seconds=timeout
+        )
 
     def _replay_is_newer(self, event: NormalizedEvent) -> bool:
         """Whether a replayed frame should replace the entity's value.
@@ -387,12 +456,17 @@ class Rtl433Entity(RestoreEntity):
             and self._descriptor.field_key in cached.fields
         ):
             self._adopt_frame(cached)
+            self._mark_heard()
 
     def _schedule_replay_write(self) -> None:
         """Write state once the backlog burst has settled.
 
         Not re-armed while pending, so a steady stream of replayed frames is
         still written at most :data:`REPLAY_WRITE_DELAY` after the first.
+        A backlog that arrives slower than that delay can therefore record an
+        intermediate frame, and the coordinator cache keeps the last frame
+        received rather than the one with the greatest ``event_time``. Both are
+        follow-ups; neither is what publishes a stale restore on reconnect.
         """
         if self._unsub_replay_write is None:
             self._unsub_replay_write = async_call_later(
@@ -418,6 +492,12 @@ class Rtl433Entity(RestoreEntity):
         Values are untouched — only ``available`` changed — so this just re-reads
         the entity state. The Last-seen sensor, the one device entity that
         overrides ``available``, is repainted by the same signal.
+
+        The write is not skipped on the recovery edge. Suppressing it would hide
+        a same-session value after a socket blip, and would not stop the
+        framework's first write or a watchdog repaint from publishing a restored
+        number. Periodic sensors stay unavailable until :attr:`_heard_this_session`
+        so this write records ``unavailable`` rather than the restored measurement.
         """
         self.async_write_ha_state()
 

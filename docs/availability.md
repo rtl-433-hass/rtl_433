@@ -27,7 +27,8 @@ immediately becomes `unavailable`. This includes event-driven devices and
 the integration cannot tell whether a device is still transmitting.
 
 When the connection returns, devices show their last received values and the
-usual silence timeouts resume.
+usual silence timeouts resume. After a Home Assistant restart, measurement
+sensors wait for a message first; see [Restart Behavior](#restart-behavior).
 
 If you want an automation to tolerate short blips, condition it on the receiver's
 **Connectivity** binary sensor with a `for:` delay rather than reacting to each
@@ -75,9 +76,30 @@ step 4 applies only when no earlier rule supplies a timeout.
 
 ## Restart Behavior
 
-On Home Assistant restart, the last known states are restored first. The timeout
-then runs from the restart time, and entities become unavailable if no
-new event arrives within the timeout.
+After Home Assistant restarts, a measurement sensor, such as temperature, stays
+`unavailable` until a message confirms its value. Home Assistant saves values
+every 15 minutes, so after a crash or power loss the saved value can be older
+than the last one recorded. Showing it would add a false reading to your history.
+
+Either of these confirms the value:
+
+- A live message from the device.
+- A message that rtl_433 resends when it connects, if it is at least as new as
+  the saved value and no older than the device's timeout.
+
+rtl_433 resends only its most recent messages, so a sensor can stay
+`unavailable` until its device next transmits.
+
+These show their saved state immediately:
+
+- Devices that never expire (timeout `0`), including event-driven devices.
+- Contacts, motion sensors, and other binary sensors.
+- Buttons and doorbells, which show their last event without firing it again.
+
+If they have a timeout, it starts when Home Assistant does.
+
+**Reloading** the integration, for example by changing a calibration, does not
+hide current values or restart their timeouts.
 
 ## Last Seen Sensor
 
