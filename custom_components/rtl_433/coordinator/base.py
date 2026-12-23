@@ -432,6 +432,13 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # win over adopted/persisted state exactly once at setup, and never
         # re-applies after the user later changes the frequency via the control.
         self._initial_freq_seeded: bool = False
+        # The ``meta["frequencies"]`` list object left over from the previous
+        # connection. While ``meta`` still holds this very object, the server has
+        # not answered since the (re)connect (see ``_SdrSettingsMixin._hopping``).
+        self._stale_frequencies: list[int] | None = None
+        # Whether the managed settings were applied on this connection without
+        # knowing if the server hops, so that a frequency may have been left out.
+        self._sdr_incomplete: bool = False
         self._store: _SdrStore = _SdrStore(
             hass, SDR_STORE_VERSION, sdr_store_key(entry.entry_id)
         )
@@ -762,6 +769,14 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
             self._connection_time = None
             if self._started:
                 self._async_note_disconnected()
+        elif connected and self._sdr_incomplete and self._hopping() is not None:
+            # The server did not answer on connect, but has now.
+            self._sdr_incomplete = False
+            self.entry.async_create_background_task(
+                self.hass,
+                self._apply_managed_settings(),
+                name=f"rtl_433 sdr adopt {self.entry.entry_id}",
+            )
 
         self._maybe_refresh_receiver_identity()
         async_dispatcher_send(self.hass, signal_receiver_update(self.entry.entry_id))
@@ -825,20 +840,28 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         fires before the client's own post-connect refresh lands.
 
         It runs on every reconnect too, and the previous ``frequencies`` are
-        forgotten first. The client keeps ``meta`` across a drop, but rtl_433 may
-        have restarted with a config that hops, and a frequency sent on the old
-        answer would end that (``_SdrSettingsMixin._hopping``). Every step is
-        best-effort and swallows its own ``/cmd`` errors, so nothing here can break
-        the event stream.
+        marked stale first. The client keeps ``meta`` across a drop, but rtl_433
+        may have restarted with a config that hops, and a frequency sent on the old
+        answer would end that (``_SdrSettingsMixin._hopping``). They stay in
+        ``meta``, because the controls' availability and the sample-rate repair
+        read them there and would treat a hopping server as a single-frequency one
+        until the refresh lands. If the server does not answer, the settings are
+        applied again on the first later refresh that it does answer
+        (:meth:`_emit_receiver_update`), because the frequency was left out.
         """
         if not self.manage_settings:
             return
-        self._client.meta = {
-            key: value
-            for key, value in self._client.meta.items()
-            if key != "frequencies"
-        }
+        self._stale_frequencies = self._client.meta.get("frequencies")
         await self._client.refresh_meta()
+        self._sdr_incomplete = self._hopping() is None
+        await self._apply_managed_settings()
+
+    async def _apply_managed_settings(self) -> None:
+        """Adopt and enforce the managed settings, from the current ``meta``.
+
+        Every step is best-effort and swallows its own ``/cmd`` errors, so nothing
+        here can break the event stream.
+        """
         try:
             await self._seed_desired_on_first_connect()
             await self._enforce_all()

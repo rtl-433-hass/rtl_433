@@ -478,6 +478,113 @@ async def test_no_frequency_is_sent_until_the_server_says_whether_it_hops(
     assert server.frequencies == [433920000, 915000000]
 
 
+async def test_a_reconnect_does_not_show_a_hopping_server_as_not_hopping(
+    hass, receiver_entry_builder
+):
+    """The controls and the sample-rate repair read ``frequencies`` from ``meta``.
+
+    Without it they take the server for a single-frequency one: the center
+    frequency control becomes usable, and using it ends hopping.
+    """
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    server = _FakeServer(433.92, 915)
+    coordinator = _managed_coordinator(hass, entry)
+    server.connect(coordinator)
+    await coordinator._on_connect()
+
+    server.answers = False
+    await coordinator._on_connect()
+
+    available = SDR_SETTINGS_BY_KEY[KEY_CENTER_FREQUENCY].available
+    assert available(coordinator.meta) is False
+    assert coordinator._hopping() is None
+
+
+async def test_nothing_is_adopted_from_an_answer_of_the_previous_connection(
+    hass, receiver_entry_builder
+):
+    """A periodic refresh can fill ``meta`` after the first adoption failed."""
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    server = _FakeServer(433.92, 915)
+    coordinator = _managed_coordinator(hass, entry, initial=None)
+    server.connect(coordinator)
+    server.answers = False
+    await coordinator._on_connect()
+    server.answers = True
+    await coordinator._refresh_meta()
+
+    server.answers = False
+    await coordinator._on_connect()
+    assert coordinator._desired == {}
+
+    server.answers = True
+    await coordinator._on_connect()
+    assert coordinator.is_managed(KEY_SAMPLE_RATE)
+    assert not coordinator.is_managed(KEY_CENTER_FREQUENCY)
+
+
+async def test_a_partial_answer_is_not_adopted(hass, coordinator):
+    """Adopting only the gain would keep the rest from ever being adopted."""
+    coordinator._client.meta = {"gain": "32.8", "ppm_error": 2}
+
+    await coordinator._adopt_from_server()
+
+    assert coordinator._desired == {}
+
+
+@pytest.mark.parametrize("hops", [False, True])
+async def test_a_frequency_left_out_on_connect_is_sent_once_the_server_answers(
+    hass, receiver_entry_builder, hops
+):
+    """One missed answer does not leave the radio on the wrong frequency."""
+    entry = receiver_entry_builder()
+    entry.add_to_hass(hass)
+    server = _FakeServer(433.92)
+    coordinator = _managed_coordinator(hass, entry, initial=868.3)
+    server.connect(coordinator)
+    await coordinator._on_connect()
+    assert server.frequencies == [868300000]
+
+    # rtl_433 restarts, and misses the question on reconnect.
+    if hops:
+        server.configured = [433920000, 915000000]
+    server.restart()
+    server.answers = False
+    coordinator._client.connected = True
+    coordinator._emit_receiver_update()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert server.frequencies == server.configured
+    # An update that says nothing about the frequencies changes nothing.
+    coordinator._emit_receiver_update()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert server.frequencies == server.configured
+
+    # The periodic refresh gets through.
+    server.answers = True
+    await coordinator._refresh_meta()
+    with patch.object(
+        entry,
+        "async_create_background_task",
+        wraps=entry.async_create_background_task,
+    ) as create_task:
+        coordinator._emit_receiver_update()
+    assert create_task.call_args.kwargs == {
+        "name": f"rtl_433 sdr adopt {entry.entry_id}"
+    }
+    assert coordinator._sdr_incomplete is False
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert server.frequencies == (server.configured if hops else [868300000])
+
+    # Only once: a refresh is not a reason to overrule the server.
+    server.frequencies = [915000000]
+    await coordinator._refresh_meta()
+    coordinator._emit_receiver_update()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert server.frequencies == [915000000]
+
+
 async def test_a_single_frequency_still_survives_a_server_restart(
     hass, receiver_entry_builder
 ):

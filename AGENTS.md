@@ -969,11 +969,17 @@ keep this contributor-facing.
     and HA sends a stored frequency only when that is `False`, not when it is
     `None` (unknown). The seed is consumed on a hopping server without being
     applied: the setup forms pre-fill 433.92, so it is not necessarily a choice.
-    `_on_connect` drops the previous `frequencies` and refreshes `meta` on **every**
-    connect, because the client keeps `meta` across a drop and the server may have
-    restarted with a config that hops.
-  - **`/cmd`-down guard:** if `self.meta` is empty (getters failed / proxy hides
-    `/cmd`) adoption seeds **nothing** and leaves the Store empty — never raises.
+    `_on_connect` marks the previous `frequencies` stale (`_stale_frequencies`, so
+    `_hopping()` is `None`) and refreshes `meta` on **every** connect, because the
+    client keeps `meta` across a drop and the server may have restarted with a
+    config that hops. The old list is **not** removed from `meta`: control
+    availability and the sample-rate repair read a missing list as "not hopping".
+    If that refresh gets no answer, `_sdr_incomplete` makes the first later one that
+    does apply the settings again, so a frequency is never left out for the whole
+    connection.
+  - **`/cmd`-down guard:** if `_hopping()` is `None` (`get_meta` failed / proxy
+    hides `/cmd`) adoption seeds **nothing** and leaves the Store empty — never
+    raises.
   - **Serialization lock:** all issuance (user write, reconnect replay,
     read-back) goes through the coordinator's `_send_cmd`, which delegates to the
     client's underscore-prefixed `Rtl433Client._send_cmd` (the only write path in

@@ -13,7 +13,7 @@ It delegates the actual ``/cmd`` I/O to the coordinator's transport
 (``_send_cmd`` / ``_refresh_meta``, defined in ``base.py``) and relies on the
 desired-state attributes declared in the coordinator's ``__init__``
 (``_desired``, ``_managed``, ``_store``, ``_initial_freq_seeded``,
-``initial_center_frequency``, ``meta``, ``connected``).
+``_stale_frequencies``, ``initial_center_frequency``, ``meta``, ``connected``).
 """
 
 from __future__ import annotations
@@ -158,9 +158,15 @@ class _SdrSettingsMixin:
         list with that one frequency. No command puts the list back, only a
         restart of rtl_433 does, so nothing here may send one unless this is
         ``False``.
+
+        An answer from before the latest (re)connect counts as not known. Every
+        refresh that gets an answer stores a newly parsed list, so the old one is
+        recognised by identity, even when the new one is equal to it.
         """
         frequencies = self.meta.get("frequencies")
-        return len(frequencies) > 1 if frequencies else None
+        if not frequencies or frequencies is self._stale_frequencies:
+            return None
+        return len(frequencies) > 1
 
     async def _seed_desired_on_first_connect(self) -> None:
         """Establish the desired state on the first managed connect.
@@ -178,7 +184,7 @@ class _SdrSettingsMixin:
           pre-fill a frequency, so having one does not mean the user chose it.
           The flag is set all the same, so that the frequency is not applied out
           of the blue if the server stops hopping later. While it is not known
-          whether the server hops, this waits for the next connect.
+          whether the server hops, this waits until it is.
         """
         if not self._desired:
             await self._adopt_from_server()
@@ -205,9 +211,10 @@ class _SdrSettingsMixin:
     async def _adopt_from_server(self) -> None:
         """Seed the desired state from the server's current ``self.meta``.
 
-        Runs once (when ``_desired`` is empty) on first connect. If the getters
-        produced nothing (``self.meta`` empty / ``/cmd`` hidden behind a proxy)
-        we adopt nothing and leave the Store empty — the reachability repair on
+        Runs once (when ``_desired`` is empty) on first connect. If ``get_meta``
+        has not answered on this connection (``/cmd`` hidden behind a proxy, or
+        only the gain getters succeeded) we adopt nothing and leave the Store
+        empty, so the first answer tries again — the reachability repair on
         the getter path already surfaces that; we never raise here. Guard: skip
         ``center_frequency`` while the server is in hop mode
         (:meth:`_hopping`) so HA does not pin a single frequency. The
@@ -215,9 +222,9 @@ class _SdrSettingsMixin:
         ``gain`` dB value parsed from the gain string when not auto.
         """
         meta = self.meta
-        if not meta:  # /cmd unreachable -> adopt nothing
-            return
         hopping = self._hopping()
+        if hopping is None:  # get_meta has not answered -> adopt nothing
+            return
         for setting in SDR_SETTINGS:
             if setting.key in (KEY_GAIN_DB, KEY_GAIN_AUTO):
                 continue  # handled as a pair below
