@@ -1093,8 +1093,12 @@ runtime dependency. For the YAML schema, see
 <blockquote>
 <p><strong>Settings → Devices &amp; Services → rtl_433 → Configure (the gear icon) → Device mappings</strong></p>
 </blockquote>
-<p>The <em>Device mappings</em> step opens Home Assistant's built-in YAML editor pre-filled
-with that receiver's current mappings. You edit mappings as YAML, using the
+<p>The <em>Device mappings</em> step opens Home Assistant's built-in YAML editor. It shows
+only the mappings you have saved for that receiver, so it is blank until you save
+one. It does not list the devices rtl_433 has discovered or the mappings that ship
+with the integration. To add a device, see
+<a href="../device-discovery/#adding-devices">Adding Devices</a>.</p>
+<p>You edit mappings as YAML, using the
 <a href="https://rtl-433-hass.github.io/pyrtl_433/latest/device-library/">same schema as pyrtl_433</a>: top-level keys are rtl_433
 field names, values are entry mappings. They may optionally include a <code>skip_keys:</code> list to add extra
 skip entries, and an optional <a href="#model-scoped-mappings-models"><code>models:</code> block</a> to
@@ -1320,12 +1324,18 @@ classified correctly before it next transmits.</p>
 <p>The class default has two outcomes:</p>
 <ul>
 <li><strong>Event-driven</strong> → never-expire (the device, and all its entities including
-  battery, stay available once seen). These devices transmit <em>only on a state
-  change</em> — a door opening, motion, a button press — so a finite timeout
-  could mark a healthy device unavailable. A field is
+  battery, stay available once seen). These devices transmit on a state
+  change — a door opening, motion, a button press. Some also check in while
+  idle, but that can be hours apart, and others never do, so a short timeout
+  could mark a healthy device unavailable. If yours checks in, you can set a
+  per-device timeout longer than that interval to find out when it stops
+  transmitting. A field is
   event-driven when it uses <code>platform: event</code> <strong>or</strong> sets <code>event_driven: true</code>
   (e.g. <code>motion</code>, <code>contact_open</code>, <code>reed_open</code>, <code>closed</code>, <code>alarm</code>). The set is
-  derived from the active library (upstream descriptors plus user mappings).</li>
+  derived from the active library (upstream descriptors plus user mappings) for
+  the device's own model. A <a href="#model-scoped-mappings-models"><code>models:</code> entry</a>
+  replaces the global one, so set <code>event_driven: true</code> in it to keep a door or
+  motion field event-driven, or leave it out to make that model periodic.</li>
 <li><strong>Periodic</strong> → a finite default (10 min). Everything else — temperature,
   humidity, power, etc. — which reports at regular intervals.</li>
 </ul>
