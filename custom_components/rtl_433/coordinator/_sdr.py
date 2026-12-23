@@ -13,7 +13,7 @@ It delegates the actual ``/cmd`` I/O to the coordinator's transport
 (``_send_cmd`` / ``_refresh_meta``, defined in ``base.py``) and relies on the
 desired-state attributes declared in the coordinator's ``__init__``
 (``_desired``, ``_managed``, ``_store``, ``_initial_freq_seeded``,
-``initial_center_frequency``, ``meta``, ``connected``).
+``_stale_frequencies``, ``initial_center_frequency``, ``meta``, ``connected``).
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from typing import Any
 
 from homeassistant.helpers.storage import Store
 
+from ..const import LOGGER
 from ..sdr_settings import (
     KEY_CENTER_FREQUENCY,
     KEY_GAIN_AUTO,
@@ -150,6 +151,23 @@ class _SdrSettingsMixin:
         # Reconcile self.meta from the server; swallow its own failures.
         await self._refresh_meta()
 
+    def _hopping(self) -> bool | None:
+        """Whether the server hops between frequencies; ``None`` if not known.
+
+        Sending ``center_frequency`` to a hopping server replaces its frequency
+        list with that one frequency. No command puts the list back, only a
+        restart of rtl_433 does, so nothing here may send one unless this is
+        ``False``.
+
+        An answer from before the latest (re)connect counts as not known. Every
+        refresh that gets an answer stores a newly parsed list, so the old one is
+        recognised by identity, even when the new one is equal to it.
+        """
+        frequencies = self.meta.get("frequencies")
+        if not frequencies or frequencies is self._stale_frequencies:
+            return None
+        return len(frequencies) > 1
+
     async def _seed_desired_on_first_connect(self) -> None:
         """Establish the desired state on the first managed connect.
 
@@ -162,32 +180,51 @@ class _SdrSettingsMixin:
           being empty. This makes the user's explicit choice win over the adopted
           (and hop-mode-skipped) value even when the Store already holds desired
           state, and never re-applies after the user later changes the frequency
-          via the control.
+          via the control. A hopping server is left hopping: the setup forms
+          pre-fill a frequency, so having one does not mean the user chose it.
+          The flag is set all the same, so that the frequency is not applied out
+          of the blue if the server stops hopping later. While it is not known
+          whether the server hops, this waits until it is.
         """
         if not self._desired:
             await self._adopt_from_server()
-        if self.initial_center_frequency is not None and not self._initial_freq_seeded:
+        hopping = self._hopping()
+        if (
+            self.initial_center_frequency is None
+            or self._initial_freq_seeded
+            or hopping is None
+        ):
+            return
+        if hopping:
+            LOGGER.info(
+                "rtl_433 at %s hops between frequencies; not applying the initial "
+                "frequency of %s MHz",
+                self.ws_url,
+                self.initial_center_frequency,
+            )
+        else:
             self._desired[KEY_CENTER_FREQUENCY] = self.initial_center_frequency
             self._managed.add(KEY_CENTER_FREQUENCY)
-            self._initial_freq_seeded = True
-            await self._persist_desired()
+        self._initial_freq_seeded = True
+        await self._persist_desired()
 
     async def _adopt_from_server(self) -> None:
         """Seed the desired state from the server's current ``self.meta``.
 
-        Runs once (when ``_desired`` is empty) on first connect. If the getters
-        produced nothing (``self.meta`` empty / ``/cmd`` hidden behind a proxy)
-        we adopt nothing and leave the Store empty — the reachability repair on
+        Runs once (when ``_desired`` is empty) on first connect. If ``get_meta``
+        has not answered on this connection (``/cmd`` hidden behind a proxy, or
+        only the gain getters succeeded) we adopt nothing and leave the Store
+        empty, so the first answer tries again — the reachability repair on
         the getter path already surfaces that; we never raise here. Guard: skip
         ``center_frequency`` while the server is in hop mode
-        (``len(frequencies) > 1``) so HA does not pin a single frequency. The
+        (:meth:`_hopping`) so HA does not pin a single frequency. The
         gain pair is seeded explicitly: ``gain_auto`` from ``gain == ""`` and the
         ``gain`` dB value parsed from the gain string when not auto.
         """
         meta = self.meta
-        if not meta:  # /cmd unreachable -> adopt nothing
+        hopping = self._hopping()
+        if hopping is None:  # get_meta has not answered -> adopt nothing
             return
-        hopping = len(meta.get("frequencies", []) or []) > 1
         for setting in SDR_SETTINGS:
             if setting.key in (KEY_GAIN_DB, KEY_GAIN_AUTO):
                 continue  # handled as a pair below
@@ -222,6 +259,10 @@ class _SdrSettingsMixin:
         stream. The gain pair shares one ``gain`` command, so it is composed from
         the combined desired values and emitted exactly once.
 
+        A stored ``center_frequency`` is sent only to a server known not to hop
+        (:meth:`_hopping`). It is kept, and applies again if hopping is turned off
+        in the rtl_433 config.
+
         After the replay, reconcile ``self.meta`` from the server (mirroring the
         single-field :meth:`_enforce_field` read-back) so the receiver's "actual" SDR
         sensors — and the controls that fall back to meta — reflect the values
@@ -233,6 +274,8 @@ class _SdrSettingsMixin:
         for key in sorted(self._managed):
             if key in (KEY_GAIN_DB, KEY_GAIN_AUTO):
                 continue  # emitted once below
+            if key == KEY_CENTER_FREQUENCY and self._hopping() is not False:
+                continue
             args = self._command_args(key)
             if args is None:
                 continue

@@ -433,6 +433,8 @@ async def test_a_fresh_coordinator_manages_no_sdr_settings(hass, make_coordinato
     assert coordinator._desired == {}
     assert coordinator._managed == set()
     assert coordinator._initial_freq_seeded is False
+    assert coordinator._stale_frequencies is None
+    assert coordinator._sdr_incomplete is False
 
 
 # --------------------------------------------------------------------------- #
@@ -634,7 +636,8 @@ async def test_on_connect_adopts_and_enforces_the_managed_settings(
 
     seed.assert_awaited_once_with()
     enforce.assert_awaited_once_with()
-    refresh.assert_not_awaited()
+    # What the server said before the drop may no longer be true.
+    refresh.assert_awaited_once_with()
 
 
 async def test_on_connect_fetches_meta_when_the_client_has_none(hass, make_coordinator):
