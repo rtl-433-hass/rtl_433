@@ -267,9 +267,12 @@ classified correctly before it next transmits.
 The class default has two outcomes:
 
 - **Event-driven** → never-expire (the device, and all its entities including
-  battery, stay available once seen). These devices transmit *only on a state
-  change* — a door opening, motion, a button press — so a finite timeout
-  could mark a healthy device unavailable. A field is
+  battery, stay available once seen). These devices transmit on a state
+  change — a door opening, motion, a button press. Some also check in while
+  idle, but that can be hours apart, and others never do, so a short timeout
+  could mark a healthy device unavailable. If yours checks in, you can set a
+  per-device timeout longer than that interval to find out when it stops
+  transmitting. A field is
   event-driven when it uses `platform: event` **or** sets `event_driven: true`
   (e.g. `motion`, `contact_open`, `reed_open`, `closed`, `alarm`). The set is
   derived from the active library (upstream descriptors plus user mappings) for
