@@ -71,9 +71,9 @@
       "total": 377
     },
     "custom_components/rtl_433/event.py": {
-      "killed": 69,
+      "killed": 82,
       "score": 1.0,
-      "total": 69
+      "total": 82
     },
     "custom_components/rtl_433/id_change.py": {
       "killed": 275,
@@ -749,16 +749,22 @@
         "total": 10
       },
       "custom_components.rtl_433.event.x\u01c1Rtl433Event\u01c1__init__": {
-        "killed": 44,
+        "killed": 45,
         "score": 1.0,
         "survived": 0,
-        "total": 44
+        "total": 45
       },
       "custom_components.rtl_433.event.x\u01c1Rtl433Event\u01c1async_added_to_hass": {
-        "killed": 15,
+        "killed": 23,
         "score": 1.0,
         "survived": 0,
-        "total": 15
+        "total": 23
+      },
+      "custom_components.rtl_433.event.x\u01c1Rtl433Event\u01c1note_creating_frame": {
+        "killed": 4,
+        "score": 1.0,
+        "survived": 0,
+        "total": 4
       }
     },
     "custom_components/rtl_433/id_change.py": {

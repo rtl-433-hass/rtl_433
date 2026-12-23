@@ -1,4 +1,4 @@
-"""Tests for what ``Rtl433Event.__init__`` puts on the entity.
+"""Tests for what ``Rtl433Event`` sets up when it is built and when it is added.
 
 ``tests/test_event_trace.py`` drives the *firing* half of the event entity and
 only ever reads the constructor's work sideways -- it checks that a mapped type
@@ -12,20 +12,26 @@ are what Home Assistant itself reads: ``event_types`` feeds ``EventEntity``'s
 ``@final`` ``capability_attributes`` (and therefore every automation picker and
 ``device_trigger`` subtype list), and ``device_class`` decides whether a
 doorbell is a doorbell to the rest of the system.
+
+The last tests cover the press that created the entity: it is held until the
+entity is added, then fired once, and only while the entity still exists.
 """
 
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import patch
 
 from pyrtl_433.library import FieldDescriptor
+from pyrtl_433.normalizer import NormalizedEvent
 import pytest
+from pytest_homeassistant_custom_component.common import MockEntityPlatform
 
 from custom_components.rtl_433.const import DEVICE_EVENT_TYPES, DEVICE_FIELDS, DOMAIN
 from custom_components.rtl_433.coordinator import Rtl433Coordinator
 from custom_components.rtl_433.event import Rtl433Event
 from homeassistant.components.event import DoorbellEventType, EventDeviceClass
-from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 _DEVICE_KEY = "Honeywell-Doorbell-7"
 _MODEL = "Honeywell-Doorbell"
@@ -319,3 +325,83 @@ async def test_persisted_types_for_another_device_are_not_borrowed(build_event):
     )
 
     assert entity.event_types == ["secret_knock"]
+
+
+def _platform_for(hass, entity: Rtl433Event) -> MockEntityPlatform:
+    """An ``event`` platform bound to the entity's own receiver entry."""
+    platform = MockEntityPlatform(hass, domain="event", platform_name=DOMAIN)
+    platform.config_entry = entity._coordinator.entry
+    return platform
+
+
+def _press(**overrides: Any) -> NormalizedEvent:
+    """A live press of the doorbell, with its classification overridable."""
+    return NormalizedEvent(
+        device_key=_DEVICE_KEY, model=_MODEL, fields={_FIELD_KEY: 1}, **overrides
+    )
+
+
+@pytest.mark.parametrize("classification", ["is_replay", "is_repaint"])
+async def test_a_frame_that_is_not_a_live_press_is_not_held(
+    hass, build_event, classification
+):
+    """Only a live press is kept for the entity it creates.
+
+    A replay is a press from before the entity existed and a re-paint is not a
+    press at all, so neither may be dispatched when the entity is added.
+    """
+    entity = build_event()
+    entity.note_creating_frame(_press(**{classification: True}))
+
+    with patch.object(entity, "_handle_dispatch") as dispatch:
+        await _platform_for(hass, entity).async_add_entities([entity])
+        await hass.async_block_till_done()
+
+        dispatch.assert_not_called()
+
+
+async def test_renaming_the_entity_does_not_dispatch_the_creating_press_again(
+    hass, build_event
+):
+    """The press that created the entity fires once, even if the user renames it.
+
+    Changing an entity id makes Home Assistant remove the entity and add the same
+    object back, which runs ``async_added_to_hass`` a second time. A press still
+    held from the first add would be dispatched again by the rename.
+    """
+    entity = build_event()
+    press = _press()
+    entity.note_creating_frame(press)
+
+    with patch.object(
+        entity, "_handle_dispatch", wraps=entity._handle_dispatch
+    ) as dispatch:
+        await _platform_for(hass, entity).async_add_entities([entity])
+        await hass.async_block_till_done()
+        dispatch.assert_called_once_with(press)
+
+        er.async_get(hass).async_update_entity(
+            entity.entity_id, new_entity_id="event.front_door"
+        )
+        await hass.async_block_till_done()
+
+        assert entity.entity_id == "event.front_door"
+        assert hass.states.get("event.front_door") is not None
+        dispatch.assert_called_once_with(press)
+
+
+async def test_removing_the_entity_cancels_the_creating_press(hass, build_event):
+    """A press still waiting to fire is dropped if the entity is removed first.
+
+    The press is deferred to the next loop iteration. If the entity is gone by
+    then, firing would write state for an entity Home Assistant no longer has.
+    """
+    entity = build_event()
+    entity.note_creating_frame(_press())
+
+    with patch.object(entity, "_handle_dispatch") as dispatch:
+        await _platform_for(hass, entity).async_add_entities([entity])
+        await entity.async_remove()
+        await hass.async_block_till_done()
+
+        dispatch.assert_not_called()
