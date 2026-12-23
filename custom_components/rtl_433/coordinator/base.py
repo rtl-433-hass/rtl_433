@@ -511,6 +511,16 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         return self._disconnected_since
 
     @property
+    def ever_connected(self) -> bool:
+        """Whether the receiver has connected since it was last loaded.
+
+        ``False`` means :attr:`disconnected_since` is when the receiver was
+        loaded (Home Assistant started, or the entry was reloaded), not when a
+        working connection was lost.
+        """
+        return self._ever_connected
+
+    @property
     def meta(self) -> dict[str, Any]:
         """Latest SDR/meta configuration (client-sourced over HTTP ``/cmd``)."""
         return self._client.meta
