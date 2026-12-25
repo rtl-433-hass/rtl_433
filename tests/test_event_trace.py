@@ -16,6 +16,7 @@ needed.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 import logging
 from unittest.mock import patch
 
@@ -226,3 +227,98 @@ def test_mapped_preseeded_event_type_does_not_register(event_entity, caplog):
 
     trigger.assert_called_once_with("secret_knock")
     assert _registered_lines(caplog) == []
+
+
+def test_fired_line_names_the_type_the_device_the_field_and_the_value(
+    event_entity, caplog
+):
+    """The fired line reads the same for every press, in a fixed order."""
+    caplog.set_level(logging.DEBUG, logger=_TRACE_LOGGER)
+    with (
+        patch.object(event_entity, "_trigger_event"),
+        patch.object(event_entity, "async_write_ha_state"),
+    ):
+        event_entity._handle_dispatch(_live(value=1))
+
+    assert [m for m in caplog.messages if m.startswith("rtl_433 fired ")] == [
+        f"rtl_433 fired secret_knock for {_DEVICE_KEY} field={_FIELD_KEY} value=1"
+    ]
+
+
+def test_registration_line_is_exactly_the_key_and_the_new_type(event_entity, caplog):
+    """The registration line says nothing but which device gained which type."""
+    caplog.set_level(logging.DEBUG, logger=_TRACE_LOGGER)
+    with (
+        patch.object(event_entity, "_trigger_event"),
+        patch.object(event_entity, "async_write_ha_state"),
+        patch.object(event_entity, "hass") as hass_mock,
+    ):
+        hass_mock.async_create_task = lambda coro: coro.close()
+        event_entity._handle_dispatch(_live(value=2))
+
+    assert _registered_lines(caplog) == [
+        f"rtl_433 {_DEVICE_KEY} registered new event_type 2"
+    ]
+
+
+def _replay(event_time: datetime | None) -> NormalizedEvent:
+    """Return a replayed press of the doorbell that was sent at ``event_time``."""
+    return NormalizedEvent(
+        device_key=_DEVICE_KEY,
+        model="Honeywell-Doorbell",
+        fields={_FIELD_KEY: 1},
+        is_replay=True,
+        event_time=event_time,
+    )
+
+
+def _suppressed_lines(event_entity, caplog, replay: NormalizedEvent) -> list[str]:
+    """Dispatch ``replay`` and return the suppression lines it logged."""
+    caplog.set_level(logging.DEBUG, logger=_TRACE_LOGGER)
+    with (
+        patch.object(event_entity, "_trigger_event"),
+        patch.object(event_entity, "async_write_ha_state"),
+    ):
+        event_entity._handle_dispatch(replay)
+    return [
+        m for m in caplog.messages if m.startswith("rtl_433 ignored an old/duplicate")
+    ]
+
+
+def test_suppressed_replay_line_reports_the_reading_in_full(event_entity, caplog):
+    """A suppressed replay logs its field, value, device, model, time and age.
+
+    The model is the one the coordinator last decoded for the device, and the
+    age is how long ago the reading was sent, in whole seconds.
+    """
+    sent = datetime(2026, 1, 1, tzinfo=UTC)
+    event_entity._coordinator.devices[_DEVICE_KEY] = _live()
+
+    with patch(
+        "custom_components.rtl_433.event.dt_util.utcnow",
+        return_value=sent + timedelta(seconds=90),
+    ):
+        lines = _suppressed_lines(event_entity, caplog, _replay(sent))
+
+    assert lines == [
+        f"rtl_433 ignored an old/duplicate {_FIELD_KEY} reading '1' for "
+        f"{_DEVICE_KEY} (model Honeywell-Doorbell, reading time "
+        "2026-01-01T00:00:00+00:00, age 90s)"
+    ]
+
+
+def test_suppressed_replay_line_says_unknown_for_what_it_cannot_know(
+    event_entity, caplog
+):
+    """A replay with no time, for a device never decoded, still logs a full line.
+
+    The time and the age read "unknown", and the model is left empty.
+    """
+    assert _DEVICE_KEY not in event_entity._coordinator.devices
+
+    lines = _suppressed_lines(event_entity, caplog, _replay(None))
+
+    assert lines == [
+        f"rtl_433 ignored an old/duplicate {_FIELD_KEY} reading '1' for "
+        f"{_DEVICE_KEY} (model , reading time unknown, age unknown)"
+    ]
