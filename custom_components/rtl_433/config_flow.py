@@ -257,15 +257,15 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Edit an existing receiver's connection target in place.
 
-        Validates the new host/port/path/secure, recomputes the host:port
-        unique_id (guarding against collision with a *different* configured
-        receiver), then merges the new connection params into the entry via
-        ``data_updates=`` — preserving the entry_id, ``entry.data["devices"]``,
-        and ``manage_settings``. The write alone re-points the receiver:
-        ``_async_update_listener`` sees the changed connection target and reloads
-        the entry, so this step uses the *non*-reloading
-        ``async_update_and_abort`` (Home Assistant deprecated combining an update
-        listener with the reloading flow helpers).
+        The new address is validated first. How the receiver is then re-pointed
+        depends on how it is identified, which is one helper each below.
+
+        Both helpers merge the new address into the entry and leave the rest of
+        it alone, so the entry_id, ``entry.data["devices"]`` and
+        ``manage_settings`` are preserved. Neither reloads the entry:
+        ``_async_update_listener`` sees the changed connection target and does
+        that. Home Assistant deprecated combining an update listener with the
+        flow helpers that reload.
         """
         entry = self._get_reconfigure_entry()
         errors: dict[str, str] = {}

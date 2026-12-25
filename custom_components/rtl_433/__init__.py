@@ -2,16 +2,20 @@
 
 This module wires the integration's config-entry lifecycle. There is one kind of
 config entry: a **receiver** entry that owns one rtl_433 server's WebSocket
-connection. Setting one up loads the shipped mapping library (cached once on
-``hass.data[DOMAIN][DATA_LIBRARY]``), merges this receiver's stored
-``entry.data[CONF_USER_MAPPINGS]`` over it and caches the per-entry merged
-``(registry, skip_keys)`` on ``hass.data[DOMAIN][DATA_ENTRY_LIBRARY][entry_id]``
-so the entity platforms reuse it, instantiates the push
-:class:`~custom_components.rtl_433.coordinator.Rtl433Coordinator`, injects the
-skip-keys, the effective-timeout resolver, and the new-device callback, registers
-the receiver device, starts the coordinator, registers an options-update listener so a
-changed availability timeout takes effect live, and forwards the
-``sensor`` / ``binary_sensor`` platforms once on the receiver entry.
+connection. :func:`async_setup_entry` sets one up, in these steps:
+
+1. Load the shipped mapping library, which is cached once on
+   ``hass.data[DOMAIN][DATA_LIBRARY]``.
+2. Merge this receiver's stored ``entry.data[CONF_USER_MAPPINGS]`` over it, and
+   cache the merged ``(registry, skip_keys)`` on
+   ``hass.data[DOMAIN][DATA_ENTRY_LIBRARY][entry_id]`` for the entity platforms.
+3. Register the receiver device.
+4. Build the push
+   :class:`~custom_components.rtl_433.coordinator.Rtl433Coordinator`, wire its
+   callbacks and resolvers, and start it.
+5. Register the update listener, so that a changed availability timeout takes
+   effect live.
+6. Forward the entity platforms once on the receiver entry.
 
 RF devices are represented as **device-registry devices nested under the receiver
 entry** (rfxtrx-style), not as their own config entries. They are recreated on
