@@ -317,19 +317,15 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None, api: GitHubAPI | None = None) -> int:
+    """Credit the contributors on a release PR, and return the exit status."""
     args = _parse_args(list(sys.argv[1:] if argv is None else argv))
     if not args.repo:
-        print("::error::--repo (or $GITHUB_REPOSITORY) is required", file=sys.stderr)
-        return 2
+        return _fail("--repo (or $GITHUB_REPOSITORY) is required", 2)
 
     if api is None:
-        token = os.environ.get("GITHUB_TOKEN", "")
-        if not token:
-            print("::error::$GITHUB_TOKEN is required", file=sys.stderr)
-            return 2
-        api = _RestAPI(
-            token, os.environ.get("GITHUB_API_URL", "https://api.github.com")
-        )
+        api = _api_from_environment()
+    if api is None:
+        return _fail("$GITHUB_TOKEN is required", 2)
 
     if args.pr is None:
         pull = find_release_pull(api, args.repo)
@@ -339,9 +335,27 @@ def main(argv: list[str] | None = None, api: GitHubAPI | None = None) -> int:
     else:
         pull = api.get(f"/repos/{args.repo}/pulls/{args.pr}")
         if not pull:
-            print(f"::error::PR #{args.pr} not found in {args.repo}", file=sys.stderr)
-            return 1
+            return _fail(f"PR #{args.pr} not found in {args.repo}", 1)
 
+    return _credit_pull(api, args, pull)
+
+
+def _fail(message: str, status: int) -> int:
+    """Report an error the way GitHub Actions annotates one, and return ``status``."""
+    print(f"::error::{message}", file=sys.stderr)
+    return status
+
+
+def _api_from_environment() -> GitHubAPI | None:
+    """Return a GitHub client for ``$GITHUB_TOKEN``, or ``None`` if it is unset."""
+    token = os.environ.get("GITHUB_TOKEN", "")
+    if not token:
+        return None
+    return _RestAPI(token, os.environ.get("GITHUB_API_URL", "https://api.github.com"))
+
+
+def _credit_pull(api: GitHubAPI, args: argparse.Namespace, pull: dict[str, Any]) -> int:
+    """Write the credits into the body of ``pull``, unless nothing would change."""
     number = int(pull["number"])
     # Normalized up front so the "did the body change?" check below compares like
     # with like: GitHub hands back CRLF for any body a human has touched in the

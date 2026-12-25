@@ -186,7 +186,6 @@ split-on-trailing-comma = false
 # Functions that were over the complexity limits when the checks were added.
 # Each entry is removed by the commit that refactors the function; do not add
 # to this list.
-"scripts/release_credits.py" = ["PLR0911"]
 "tests/test_translations.py" = ["C901", "PLR0912"]
 
 [tool.ruff.format]
@@ -208,7 +207,6 @@ force-exclude = true
 # Each entry is removed by the commit that refactors the function; do not add
 # to this list.
 exclude = [
-    "scripts/release_credits.py",
     "tests/test_translations.py",
 ]
 
