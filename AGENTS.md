@@ -1247,6 +1247,13 @@ Workflow for raising a module's score:
    entity attributes). Kill mutants with tests only.
 3. Re-run that module and confirm the survivor is gone.
 
+**mutmut does not mutate a decorated function or method.** A `@callback`
+handler is therefore outside mutation testing however well it is tested. Keep
+handlers thin: have the decorated function call an undecorated one that holds
+the logic (`Rtl433Event._handle_dispatch` calls `_fire`; the listeners in
+`entity._ReceiverPlatform` are closures over its methods). Moving logic *into* a
+decorated function silently removes it from the score.
+
 Hard rules:
 
 - **Never** edit `custom_components/` to make a mutant die — this is test-only work.

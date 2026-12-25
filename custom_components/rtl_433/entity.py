@@ -34,7 +34,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 import dataclasses
 from datetime import datetime, timedelta
-from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pyrtl_433.library import FieldDescriptor, Registry, lookup
@@ -794,6 +793,11 @@ class _ReceiverPlatform:
     device being adopted, and a device reporting a field for the first time.
     This remembers what it has created, so that none of them creates the same
     entity twice.
+
+    The two dispatcher listeners are small ``@callback`` closures that call a
+    method, where a decorated method would be more direct. mutmut does not
+    mutate a decorated function, so this is what keeps the logic they run
+    covered by mutation testing.
     """
 
     def __init__(
@@ -835,11 +839,15 @@ class _ReceiverPlatform:
         for device_key, record in self._entry.data.get(CONF_DEVICES, {}).items():
             await self._async_add_stored_device(device_key, record)
 
+        @callback
+        def handle_new_device(device_key: str, model: str) -> None:
+            self._add_adopted_device(device_key, model)
+
         self._entry.async_on_unload(
             async_dispatcher_connect(
                 self._hass,
                 signal_new_device(self._entry.entry_id),
-                self._handle_new_device,
+                handle_new_device,
             )
         )
 
@@ -861,8 +869,7 @@ class _ReceiverPlatform:
         )
         self._listen_for_new_fields(device_key, model)
 
-    @callback
-    def _handle_new_device(self, device_key: str, model: str) -> None:
+    def _add_adopted_device(self, device_key: str, model: str) -> None:
         """Create the entities of a device that has just been adopted."""
         fields = self._coordinator.device_fields.get(device_key, set())
         new_entities = self._build(device_key, model, fields) + self._build_extra(
@@ -885,14 +892,18 @@ class _ReceiverPlatform:
         """
         if device_key in self._field_unsubs:
             return
+
+        @callback
+        def handle_update(event: NormalizedEvent) -> None:
+            self._add_new_fields(device_key, model, event)
+
         self._field_unsubs[device_key] = async_dispatcher_connect(
             self._hass,
             signal_device_update(self._entry.entry_id, device_key),
-            partial(self._handle_new_fields, device_key, model),
+            handle_update,
         )
 
-    @callback
-    def _handle_new_fields(
+    def _add_new_fields(
         self, device_key: str, model: str, event: NormalizedEvent
     ) -> None:
         """Add entities for the fields of ``event`` that have none yet."""
@@ -988,7 +999,6 @@ class _ReceiverPlatform:
         record = self._entry.data.get(CONF_DEVICES, {}).get(device_key, {})
         return normalize_calibration(record.get(DEVICE_CALIBRATION))
 
-    @callback
     def _remove_device(self, device_key: str) -> None:
         """Forget what was created for a device that is being removed.
 
@@ -1001,7 +1011,6 @@ class _ReceiverPlatform:
         if unsub is not None:
             unsub()
 
-    @callback
     def _teardown(self) -> None:
         """Stop every listener, so that a reloaded entry starts clean."""
         for unsub in list(self._field_unsubs.values()):

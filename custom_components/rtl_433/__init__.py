@@ -52,7 +52,7 @@ from pyrtl_433.library import Registry, event_driven_field_keys
 from homeassistant.components import panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -383,11 +383,13 @@ _RECEIVER_IDENTITY_FIELDS: Final = {
 }
 
 
-@callback
 def _refresh_receiver_identity(
     hass: HomeAssistant, entry: ConfigEntry, coordinator: Rtl433Coordinator
 ) -> None:
     """Show which physical SDR a receiver is on its device page.
+
+    The coordinator calls this, in the event loop, when the SDR's identity is
+    first learned or changes.
 
     ``coordinator.dev_info`` is the librtlsdr USB label. A part it does not
     report (as with ``-D manual``, where no SDR is open) leaves the existing
