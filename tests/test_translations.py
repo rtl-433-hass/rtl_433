@@ -20,6 +20,7 @@ fixture.
 from __future__ import annotations
 
 import ast
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 import json
 from pathlib import Path
@@ -75,49 +76,93 @@ def _source(module: str) -> str:
 def _collect(module: str, source: str) -> _FlowKeys:
     """Walk a flow module's AST for every translation key it can render."""
     found = _FlowKeys()
-    tree = ast.parse(source)
-
-    for node in ast.walk(tree):
-        # ``errors["base"] = "cannot_connect"`` -> an ``error`` key.
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if (
-                    isinstance(target, ast.Subscript)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "errors"
-                ):
-                    key = _literal(node.value)
-                    if key is None:
-                        found.dynamic.add(f"{module}: non-literal errors[...] value")
-                    else:
-                        found.error.add(key)
-            continue
-
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
-            continue
-        kwargs = {kw.arg: kw.value for kw in node.keywords if kw.arg}
-
-        if node.func.attr == "async_abort":
-            key = _literal(kwargs.get("reason"))
-            if key is None:
-                found.dynamic.add(f"{module}: non-literal async_abort reason")
-            else:
-                found.abort.add(key)
-        elif node.func.attr in ("async_show_form", "async_show_menu"):
-            step = _literal(kwargs.get("step_id"))
-            if step is None:
-                found.dynamic.add(f"{module}: non-literal step_id")
-                continue
-            found.step.add(step)
-            options = kwargs.get("menu_options")
-            if isinstance(options, ast.List):
-                found.menu.setdefault(step, set()).update(
-                    _literal(element) or "" for element in options.elts
-                )
-            elif options is not None:
-                found.dynamic.add(f"{module}: non-literal menu_options")
-
+            _collect_error(node, module, found)
+        elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            _collect_call(node, module, found)
     return found
+
+
+def _collect_error(node: ast.Assign, module: str, found: _FlowKeys) -> None:
+    """Record the key of an ``errors["base"] = "cannot_connect"`` assignment."""
+    for target in node.targets:
+        if not (
+            isinstance(target, ast.Subscript)
+            and isinstance(target.value, ast.Name)
+            and target.value.id == "errors"
+        ):
+            continue
+        key = _literal(node.value)
+        if key is None:
+            found.dynamic.add(f"{module}: non-literal errors[...] value")
+        else:
+            found.error.add(key)
+
+
+def _collect_call(node: ast.Call, module: str, found: _FlowKeys) -> None:
+    """Record the key a flow result is created with, if the call creates one."""
+    kwargs = {kw.arg: kw.value for kw in node.keywords if kw.arg}
+    if node.func.attr == "async_abort":
+        key = _literal(kwargs.get("reason"))
+        if key is None:
+            found.dynamic.add(f"{module}: non-literal async_abort reason")
+        else:
+            found.abort.add(key)
+    elif node.func.attr in ("async_show_form", "async_show_menu"):
+        _collect_step(kwargs, module, found)
+
+
+def _collect_step(kwargs: dict[str, ast.expr], module: str, found: _FlowKeys) -> None:
+    """Record the step id of a form or menu, and the options of a menu."""
+    step = _literal(kwargs.get("step_id"))
+    if step is None:
+        found.dynamic.add(f"{module}: non-literal step_id")
+        return
+    found.step.add(step)
+    options = kwargs.get("menu_options")
+    if isinstance(options, ast.List):
+        found.menu.setdefault(step, set()).update(
+            _literal(element) or "" for element in options.elts
+        )
+    elif options is not None:
+        found.dynamic.add(f"{module}: non-literal menu_options")
+
+
+# What hassfest accepts as a translation key.
+_KEY_PATTERN = re.compile(r"^(?!.+__)(?!_)[\da-z_]+(?<!_)$")
+_HTML_PATTERN = re.compile(r"<[a-z].*?>", re.IGNORECASE)
+
+
+def _translation_problems(node: dict, path: str = "") -> Iterator[str]:
+    """Yield everything hassfest would reject in a tree of translations."""
+    for key, value in node.items():
+        here = f"{path}{key}"
+        if not _KEY_PATTERN.match(key):
+            yield f"{here}: key is not a translation key"
+        if isinstance(value, dict):
+            yield from _translation_problems(value, f"{here}.")
+        else:
+            yield from (f"{here}: {problem}" for problem in _value_problems(value))
+
+
+def _value_problems(value: object) -> Iterator[str]:
+    """Yield everything hassfest would reject in one translated value."""
+    if not isinstance(value, str):
+        yield "not a string"
+        return
+    if value != value.strip():
+        yield "leading or trailing whitespace"
+    if _HTML_PATTERN.search(value):
+        yield "contains HTML"
+    try:
+        fields = [name for _, name, _, _ in Formatter().parse(value) if name]
+    except ValueError as err:
+        yield f"not a valid format string ({err})"
+        return
+    for name in fields:
+        if not name.isidentifier():
+            yield f"placeholder {name!r} is not an identifier"
 
 
 @pytest.fixture(scope="module")
@@ -192,43 +237,11 @@ def test_the_config_panel_strings_are_shaped_the_way_hassfest_wants(translations
     the person who wrote it, rather than in the hassfest job with a message
     about voluptuous.
     """
-    key_pattern = re.compile(r"^(?!.+__)(?!_)[\da-z_]+(?<!_)$")
-    html = re.compile(r"<[a-z].*?>", re.IGNORECASE)
-    formatter = Formatter()
-    problems: list[str] = []
-
-    def walk(node: dict, path: str = "") -> None:
-        for key, value in node.items():
-            here = f"{path}{key}"
-            if not key_pattern.match(key):
-                problems.append(f"{here}: key is not a translation key")
-            if isinstance(value, dict):
-                walk(value, f"{here}.")
-                continue
-            if not isinstance(value, str):
-                problems.append(f"{here}: not a string")
-                continue
-            if value != value.strip():
-                problems.append(f"{here}: leading or trailing whitespace")
-            if html.search(value):
-                problems.append(f"{here}: contains HTML")
-            try:
-                fields = [name for _, name, _, _ in formatter.parse(value) if name]
-            except ValueError as err:
-                problems.append(f"{here}: not a valid format string ({err})")
-                continue
-            for name in fields:
-                if not name.isidentifier():
-                    problems.append(
-                        f"{here}: placeholder {name!r} is not an identifier"
-                    )
-
     section = translations.get("config_panel")
     # Without it every assertion here is vacuous, and the panel falls back to
     # its built-in English in every language at once.
     assert section, "translations/en.json has no config_panel section"
-    walk(section)
-    assert problems == []
+    assert list(_translation_problems(section)) == []
 
 
 def test_the_counted_panel_strings_have_a_string_per_plural_form(translations):

@@ -183,10 +183,6 @@ split-on-trailing-comma = false
 # One-off asset generator with no tests: its drawing helper takes a canvas, a
 # point, a size and a style, and is not worth restructuring blind.
 "brands/*" = ["PLR0913"]
-# Functions that were over the complexity limits when the checks were added.
-# Each entry is removed by the commit that refactors the function; do not add
-# to this list.
-"tests/test_translations.py" = ["C901", "PLR0912"]
 
 [tool.ruff.format]
 quote-style = "double"
@@ -201,14 +197,6 @@ docstring-code-format = true
 [tool.complexipy]
 paths = ["brands", "custom_components", "scripts", "tests"]
 max-complexity-allowed = 15
-# pre-commit names files explicitly; apply `exclude` to those too.
-force-exclude = true
-# Files holding a function that was over the limit when the check was added.
-# Each entry is removed by the commit that refactors the function; do not add
-# to this list.
-exclude = [
-    "tests/test_translations.py",
-]
 
 [tool.mutmut]
 # Mutation testing config (mutmut 3.x). mutmut copies source_paths plus the
