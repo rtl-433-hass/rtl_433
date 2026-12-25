@@ -212,7 +212,6 @@ force-exclude = true
 # Each entry is removed by the commit that refactors the function; do not add
 # to this list.
 exclude = [
-    "custom_components/rtl_433/config_flow.py",
     "custom_components/rtl_433/entity.py",
     "custom_components/rtl_433/migration.py",
     "scripts/release_credits.py",

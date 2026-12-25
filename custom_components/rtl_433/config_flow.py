@@ -66,6 +66,16 @@ def _receiver_unique_id(host: str, port: int) -> str:
     return f"hub:{host}:{port}"
 
 
+def _has_radio_id(entry: ConfigEntry) -> bool:
+    """Whether a receiver is identified by a stable radio id.
+
+    A receiver added by hand is identified by its host and port instead, and a
+    legacy one may have no unique_id at all.
+    """
+    unique_id = entry.unique_id or ""
+    return bool(unique_id) and not unique_id.startswith("hub:")
+
+
 async def async_rebind_receiver(
     hass: HomeAssistant,
     entry: ConfigEntry,
@@ -228,11 +238,10 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         data = entry.data
         fields: dict[Any, Any] = {}
-        uid = entry.unique_id or ""
-        # Only discovered/adopted entries carry a stable radio id worth rebinding;
-        # legacy hub:host:port entries rebind via host:port alone.
-        if uid and not uid.startswith("hub:"):
-            fields[vol.Optional(CONF_RADIO_ID, default=uid)] = str
+        # Only a stable radio id is worth rebinding. A receiver identified by
+        # its host and port is rebound by changing those.
+        if _has_radio_id(entry):
+            fields[vol.Optional(CONF_RADIO_ID, default=entry.unique_id)] = str
         fields.update(
             {
                 vol.Required(CONF_HOST, default=data.get(CONF_HOST, "")): str,
@@ -274,59 +283,64 @@ class Rtl433ConfigFlow(ConfigFlow, domain=DOMAIN):
             except CannotConnect:
                 errors["base"] = "cannot_connect"
             else:
-                current_uid = entry.unique_id or ""
-                if current_uid.startswith("hub:") or not current_uid:
-                    # Legacy manual entry: keep the host:port identity scheme.
-                    new_unique_id = _receiver_unique_id(host, port)
-                    await self.async_set_unique_id(new_unique_id)
-                    # Abort only if a *different* entry already owns this
-                    # unique_id; the entry being reconfigured must not abort
-                    # against itself.
-                    for other in self._async_current_entries():
-                        if (
-                            other.unique_id == new_unique_id
-                            and other.entry_id != entry.entry_id
-                        ):
-                            return self.async_abort(reason="already_configured")
-                    return self.async_update_and_abort(
-                        entry,
-                        unique_id=new_unique_id,
-                        title=f"rtl_433 ({host})",
-                        data_updates={
-                            CONF_HOST: host,
-                            CONF_PORT: port,
-                            CONF_PATH: path,
-                            CONF_SECURE: secure,
-                        },
-                    )
-                # Discovered/adopted entry: allow re-pointing at a new stable radio id.
-                conn = {
+                connection = {
                     CONF_HOST: host,
                     CONF_PORT: port,
                     CONF_PATH: path,
                     CONF_SECURE: secure,
                 }
-                new_uid = (user_input.get(CONF_RADIO_ID) or "").strip() or (
-                    entry.unique_id or ""
-                )
-                if new_uid and new_uid != entry.unique_id:
-                    status = await async_rebind_receiver(
-                        self.hass, entry, new_uid, conn, title=f"rtl_433 ({host})"
+                if _has_radio_id(entry):
+                    return await self._async_reconfigure_radio(
+                        entry, connection, user_input.get(CONF_RADIO_ID)
                     )
-                    if status == "already_configured":
-                        return self.async_abort(reason="already_configured")
-                    return self.async_abort(reason="reconfigure_successful")
-                return self.async_update_and_abort(
-                    entry,
-                    title=f"rtl_433 ({host})",
-                    data_updates=conn,
-                )
+                return await self._async_reconfigure_host_port(entry, connection)
 
         return self.async_show_form(
             step_id="reconfigure",
             data_schema=self._reconfigure_schema(entry),
             errors=errors,
         )
+
+    async def _async_reconfigure_host_port(
+        self, entry: ConfigEntry, connection: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """Re-point a receiver that is identified by its host and port.
+
+        Its unique_id is recomputed from the new address.
+        """
+        host = connection[CONF_HOST]
+        new_unique_id = _receiver_unique_id(host, connection[CONF_PORT])
+        await self.async_set_unique_id(new_unique_id)
+        # Abort only if a *different* entry already owns this unique_id. The
+        # entry being reconfigured must not abort against itself.
+        for other in self._async_current_entries():
+            if other.unique_id == new_unique_id and other.entry_id != entry.entry_id:
+                return self.async_abort(reason="already_configured")
+        return self.async_update_and_abort(
+            entry,
+            unique_id=new_unique_id,
+            title=f"rtl_433 ({host})",
+            data_updates=connection,
+        )
+
+    async def _async_reconfigure_radio(
+        self, entry: ConfigEntry, connection: dict[str, Any], radio_id: str | None
+    ) -> ConfigFlowResult:
+        """Re-point a receiver that is identified by a stable radio id.
+
+        The id is kept unless ``radio_id`` names a different one, which rebinds
+        the receiver to that radio. This is how a dead dongle is replaced.
+        """
+        title = f"rtl_433 ({connection[CONF_HOST]})"
+        new_unique_id = (radio_id or "").strip() or (entry.unique_id or "")
+        if new_unique_id and new_unique_id != entry.unique_id:
+            status = await async_rebind_receiver(
+                self.hass, entry, new_unique_id, connection, title=title
+            )
+            if status == "already_configured":
+                return self.async_abort(reason="already_configured")
+            return self.async_abort(reason="reconfigure_successful")
+        return self.async_update_and_abort(entry, title=title, data_updates=connection)
 
     # ------------------------------------------------------------------ #
     # Supervisor (hassio) discovery flow                                 #
