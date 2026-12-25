@@ -39,9 +39,11 @@ The library loading lives in :mod:`.library`, the receiver-setting resolvers in
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
+from typing import Final
 
-from pyrtl_433.library import event_driven_field_keys
+from pyrtl_433.library import Registry, event_driven_field_keys
 
 from homeassistant.components import panel_custom
 from homeassistant.components.http import StaticPathConfig
@@ -192,28 +194,77 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     forwards the entity platforms once on the receiver entry.
     """
     hass.data.setdefault(DOMAIN, {})
-    # Command names are global and registration is per Home Assistant run, not
-    # per entry -- but this integration is entry-only (no ``async_setup``), so the
-    # call is made from every receiver's setup and made idempotent inside. A user with
-    # two receivers must not lose the second entry to a duplicate registration.
+    await _async_setup_once(hass)
+    registry, skip_keys = await _async_load_entry_library(hass, entry)
+
+    _register_receiver_device(hass, entry)
+    _cleanup_phantom_unknown_device(hass, entry, dr.async_get(hass))
+    _migrate_motion_event_to_binary_sensor(hass, entry, er.async_get(hass))
+
+    coordinator = _build_coordinator(hass, entry, registry, skip_keys)
+    hass.data[DOMAIN][entry.entry_id] = coordinator
+    await coordinator.async_start()
+
+    _track_repairs(hass, entry, coordinator)
+    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
+    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    return True
+
+
+async def _async_setup_once(hass: HomeAssistant) -> None:
+    """Set up what exists once per Home Assistant run, not once per receiver.
+
+    This integration has no ``async_setup``, so every receiver's setup calls
+    this. Each call below is idempotent, which is what keeps a second receiver
+    from failing on a duplicate registration.
+    """
     async_register_commands(hass)
     # Core's own icon and string tables, read once so the discovery payload can
     # preview a field's entity without file I/O on the event loop.
     await async_preload_entity_metadata(hass)
-    # Same story for the panel: per-run, called from per-entry setup, idempotent
-    # inside. It is awaited before anything else because a failure here is a
-    # failure to set the receiver up at all, and that should be loud rather than a
-    # working receiver with a panel nobody can reach.
+    # Awaited before the receiver itself is set up, because a failure here is a
+    # failure to set the receiver up at all. That should be loud, not a working
+    # receiver with a panel nobody can reach.
     await _async_register_panel(hass)
 
+
+async def _async_load_entry_library(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> tuple[Registry, set[str]]:
+    """Return the device library for a receiver, and cache it for its platforms.
+
+    This is the shipped library with the receiver's own user mappings merged
+    over it.
+    """
     shipped_registry, shipped_skip_keys = await _async_load_library(hass)
-    entry_registry, entry_skip_keys = _merge_entry_library(
+    entry_library = _merge_entry_library(
         hass, entry, shipped_registry, shipped_skip_keys
     )
-    hass.data[DOMAIN].setdefault(DATA_ENTRY_LIBRARY, {})[entry.entry_id] = (
-        entry_registry,
-        entry_skip_keys,
+    hass.data[DOMAIN].setdefault(DATA_ENTRY_LIBRARY, {})[entry.entry_id] = entry_library
+    return entry_library
+
+
+def _register_receiver_device(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Register the receiver device that nested devices link to.
+
+    The manufacturer and model start generic. They are refined to the real
+    SDR's vendor, product and serial once the coordinator connects. See
+    :func:`_refresh_receiver_identity`.
+    """
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id,
+        identifiers={(DOMAIN, entry.entry_id)},
+        manufacturer=MANUFACTURER,
+        name=entry.title,
+        model="rtl_433 server",
     )
+
+
+def _build_coordinator(
+    hass: HomeAssistant, entry: ConfigEntry, registry: Registry, skip_keys: set[str]
+) -> Rtl433Coordinator:
+    """Build the coordinator for a receiver and wire it to Home Assistant."""
 
     def event_driven_keys_for_model(model: str | None) -> frozenset[str]:
         """Return the field keys that make a device of ``model`` event-driven.
@@ -223,81 +274,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         entry's merged library (shipped plus user mappings); a mapping change
         reloads the entry, which rebuilds this closure over the new library.
         """
-        return event_driven_field_keys(entry_registry, model=model)
-
-    def effective_timeout_resolver(device_key: str) -> int | None:
-        """Resolve a device's *explicit* effective timeout, or ``None``.
-
-        Resolution order for the two explicit tiers handled here:
-        per-device ``timeout_override`` (``entry.data[CONF_DEVICES][device_key]``)
-        → explicit receiver default (only when ``CONF_AVAILABILITY_TIMEOUT`` is actually
-        present in the entry's options/data). Returns ``None`` when neither is set,
-        signalling the coordinator to apply the device-class default from the
-        device's latest payload. An explicit ``0`` at either tier means
-        never-expire and is returned as ``0`` (never falls through).
-        """
-        override = (
-            entry.data.get(CONF_DEVICES, {})
-            .get(device_key, {})
-            .get(DEVICE_TIMEOUT_OVERRIDE)
-        )
-        if override is not None:
-            return int(override)
-        return _explicit_receiver_timeout(entry)
-
-    def effective_clear_delay_resolver(device_key: str) -> int:
-        """Resolve a device's effective motion clear-delay (override > default).
-
-        Reads the per-device ``motion_clear_delay`` through
-        :func:`.settings.device_clear_delay`, which looks in ``entry.options``
-        before ``entry.data``; falls back to ``DEFAULT_MOTION_CLEAR_DELAY`` when
-        neither holds one.
-
-        Both locations have to be consulted because the two are written by
-        different eras of this integration. The migration from per-device child
-        entries lands the value in ``data``, which is the only place this
-        resolver used to look -- while every edit made through the settings UI
-        writes it to ``options``, where nothing read it. A clear-delay set by
-        hand therefore did nothing at all; consulting options first is what
-        makes that knob take effect, including for anyone who set one long ago
-        and assumed it had.
-        """
-        override = device_clear_delay(entry, device_key)
-        if override is not None:
-            return override
-        return DEFAULT_MOTION_CLEAR_DELAY
-
-    def new_device_callback(device_key: str, model: str, is_replay: bool) -> None:
-        """Dispatch the receiver-level new-device signal for an adopted device.
-
-        The coordinator invokes this only for devices the user has adopted —
-        either on an adopted device's first frame this process, or from
-        ``adopt_device`` the moment the user approves a pending one — so the
-        platform listeners can add the nested device + its entities directly.
-        There is no notification: a device now exists in Home Assistant only
-        because the user asked for it, so there is nothing to alert them to.
-
-        ``is_replay`` flags that the frame the entities are seeding from is a
-        reconnect re-broadcast rather than a live transmission; it is passed
-        through to the platform listeners unchanged.
-        """
-        async_dispatcher_send(
-            hass, signal_new_device(entry.entry_id), device_key, model
-        )
-
-    # Register the receiver device so nested devices can link to it by ``via_device_id``.
-    # The manufacturer/model start generic and are refined to the real SDR's
-    # vendor/product/serial once the coordinator connects (``receiver_info_callback``).
-    device_registry = dr.async_get(hass)
-    device_registry.async_get_or_create(
-        config_entry_id=entry.entry_id,
-        identifiers={(DOMAIN, entry.entry_id)},
-        manufacturer=MANUFACTURER,
-        name=entry.title,
-        model="rtl_433 server",
-    )
-    _cleanup_phantom_unknown_device(hass, entry, device_registry)
-    _migrate_motion_event_to_binary_sensor(hass, entry, er.async_get(hass))
+        return event_driven_field_keys(registry, model=model)
 
     coordinator = Rtl433Coordinator(
         hass,
@@ -309,7 +286,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         manage_settings=_receiver_manage_settings(entry),
         availability_timeout=_receiver_availability_timeout(entry),
         initial_center_frequency=entry.data.get(CONF_INITIAL_FREQUENCY),
-        skip_keys=entry_skip_keys,
+        skip_keys=skip_keys,
         event_driven_keys_for_model=event_driven_keys_for_model,
         # The persisted devices map is the restart-safe record of what the user
         # has approved, so it is what tells the coordinator which frames may
@@ -321,75 +298,130 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         .setdefault(entry.entry_id, ReceiverSession()),
     )
 
-    @callback
-    def receiver_info_callback() -> None:
-        """Refresh the receiver device's identity from the SDR's ``dev_info``.
-
-        ``coordinator.dev_info`` is the librtlsdr USB label
-        (``{"vendor", "product", "serial"}``); map it onto the receiver device so the
-        device page shows which physical dongle this receiver is, instead of the
-        generic ``rtl_433`` / ``rtl_433 server`` placeholders. Absent fields (e.g.
-        ``-D manual`` with no SDR open) leave the existing values untouched.
-        """
-        info = coordinator.dev_info
-        updates: dict[str, str] = {}
-        if info.get("vendor"):
-            updates["manufacturer"] = info["vendor"]
-        if info.get("product"):
-            updates["model"] = info["product"]
-        if info.get("serial"):
-            updates["serial_number"] = info["serial"]
-        if not updates:
-            return
-        device = device_registry.async_get_device_by_identifier(
-            (DOMAIN, entry.entry_id), entry.entry_id
-        )
-        if device is not None:
-            device_registry.async_update_device(device.id, **updates)
-
-    coordinator.new_device_callback = new_device_callback
-    coordinator.receiver_info_callback = receiver_info_callback
-    coordinator.effective_timeout_resolver = effective_timeout_resolver
-    coordinator.effective_clear_delay_resolver = effective_clear_delay_resolver
+    coordinator.new_device_callback = partial(_send_new_device, hass, entry)
+    coordinator.receiver_info_callback = partial(
+        _refresh_receiver_identity, hass, entry, coordinator
+    )
+    coordinator.effective_timeout_resolver = partial(_explicit_timeout, entry)
+    coordinator.effective_clear_delay_resolver = partial(_clear_delay, entry)
     # Global descriptor keys from the merged library, so the coordinator can flag
     # observed fields with no mapping at DEBUG (matches the diagnostics
     # ``unmatched_field_keys`` semantics, which resolve against the flat table).
-    coordinator.known_field_keys = frozenset(entry_registry.flat)
-    # Snapshot the per-device calibration so the update listener can detect a
-    # real calibration change (and reload) while ignoring routine devices-map
-    # upserts — the same change-vs-snapshot pattern as ``manage_settings``.
+    coordinator.known_field_keys = frozenset(registry.flat)
+
+    # The update listener reloads the receiver only when one of these differs
+    # from the entry's current value. Routine writes to the devices map change
+    # none of them, so they never cause a reload. See ``_async_update_listener``.
     coordinator.calibration_snapshot = _calibration_map(entry)
-    # Snapshot the stored user mappings so the update listener can detect a real
-    # mappings change (and reload to rebuild the merged library + entities) while
-    # ignoring routine devices-map upserts.
     coordinator.user_mappings_snapshot = entry.data.get(CONF_USER_MAPPINGS) or {}
-    # Snapshot the connection target + stable identity so the update listener can
-    # reload the receiver when a reconfigure / discovery / rebind re-points the entry:
-    # those flows write the new target into entry.data and leave the reload to
-    # this listener (see ``_async_update_listener``).
     coordinator.connection_snapshot = _receiver_connection(entry)
+    return coordinator
 
-    hass.data[DOMAIN][entry.entry_id] = coordinator
-    await coordinator.async_start()
 
-    # Watch reachability and surface / clear a repair issue accordingly.
+def _explicit_timeout(entry: ConfigEntry, device_key: str) -> int | None:
+    """Return a device's *explicit* availability timeout, or ``None``.
+
+    A per-device ``timeout_override`` wins over an explicit receiver timeout.
+    ``None`` means neither is set, which tells the coordinator to apply the
+    default for the kind of device. An explicit ``0`` at either level means
+    never expire, and is returned as ``0``.
+    """
+    override = (
+        entry.data.get(CONF_DEVICES, {})
+        .get(device_key, {})
+        .get(DEVICE_TIMEOUT_OVERRIDE)
+    )
+    if override is not None:
+        return int(override)
+    return _explicit_receiver_timeout(entry)
+
+
+def _clear_delay(entry: ConfigEntry, device_key: str) -> int:
+    """Return a device's motion clear-delay, or the default when it has none.
+
+    The per-device value is read through :func:`.settings.device_clear_delay`,
+    which checks ``entry.options`` before ``entry.data``. Both have to be
+    checked: the migration from per-device entries wrote it to ``data``, while
+    the settings UI writes it to ``options``. Reading only ``data`` made a
+    delay set by hand do nothing.
+    """
+    override = device_clear_delay(entry, device_key)
+    if override is not None:
+        return override
+    return DEFAULT_MOTION_CLEAR_DELAY
+
+
+def _send_new_device(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    device_key: str,
+    model: str,
+    is_replay: bool,
+) -> None:
+    """Tell the platforms to create the entities of a newly adopted device.
+
+    The coordinator calls this only for devices the user has adopted: on an
+    adopted device's first frame this process, or the moment the user approves
+    a pending one. There is no notification, because the device exists only
+    because the user asked for it.
+
+    ``is_replay`` says the frame the entities are seeded from is a reconnect
+    re-broadcast. The platforms do not need it, so it is not sent on.
+    """
+    async_dispatcher_send(hass, signal_new_device(entry.entry_id), device_key, model)
+
+
+# The device registry field each part of the SDR's USB label is stored in.
+_RECEIVER_IDENTITY_FIELDS: Final = {
+    "vendor": "manufacturer",
+    "product": "model",
+    "serial": "serial_number",
+}
+
+
+@callback
+def _refresh_receiver_identity(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: Rtl433Coordinator
+) -> None:
+    """Show which physical SDR a receiver is on its device page.
+
+    ``coordinator.dev_info`` is the librtlsdr USB label. A part it does not
+    report (as with ``-D manual``, where no SDR is open) leaves the existing
+    value untouched.
+    """
+    info = coordinator.dev_info
+    updates = {
+        field: info[label]
+        for label, field in _RECEIVER_IDENTITY_FIELDS.items()
+        if info.get(label)
+    }
+    if not updates:
+        return
+    device_registry = dr.async_get(hass)
+    device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, entry.entry_id), entry.entry_id
+    )
+    if device is not None:
+        device_registry.async_update_device(device.id, **updates)
+
+
+def _track_repairs(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: Rtl433Coordinator
+) -> None:
+    """Start the watchers that raise and clear this receiver's repair issues."""
+    # Whether the server can be reached.
     entry.async_on_unload(
         repairs.async_track_receiver_reachability(hass, entry, coordinator)
     )
-    # Advise when a single high-band frequency is left at the default sample rate.
+    # A single high-band frequency left at the default sample rate.
     entry.async_on_unload(repairs.async_track_sample_rate(hass, entry, coordinator))
-    # Advise when the server stamps events in a form that cannot be parsed, which
-    # leaves the library's reconnect-replay suppression switched off.
+    # Event times that cannot be parsed, which switches off the library's
+    # reconnect-replay suppression.
     entry.async_on_unload(
         repairs.async_track_event_time_precision(hass, entry, coordinator)
     )
-    # Offer a user-confirmed repair when an added device may have changed its id.
+    # An added device that may have changed its id. The user confirms it.
     entry.async_on_unload(id_change.async_track_id_changes(hass, entry, coordinator))
-
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    return True
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:
