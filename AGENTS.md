@@ -448,7 +448,7 @@ base `async_added_to_hass` baseline:
   `object_suffix="last_seen"`, `device_class=timestamp`, diagnostic,
   descriptor `enabled_by_default=False`) and added via the **`per_device_factory`
   hook** of `async_setup_receiver_platform` (`async_setup_entry` passes
-  `per_device_factory=Rtl433LastSeenSensor`). It is **disabled by default for
+  `PlatformEntities(..., per_device_factory=Rtl433LastSeenSensor)`). It is **disabled by default for
   periodic devices** but the sensor flips `_attr_entity_registry_enabled_default`
   to `True` for **event-driven devices** (`coordinator.is_event_driven_device`),
   since those never expire and the timestamp is their only freshness signal; a
@@ -456,7 +456,7 @@ base `async_added_to_hass` baseline:
   disabled. The `binary_sensor` platform
   passes **no** factory, so it creates none. The factory runs exactly once per
   `device_key` across both the initial devices-map build and the new-device
-  handler (`_build_extra` / `extra_created`), and is passed as a callable so
+  handler (`_ReceiverPlatform._build_extra` / `_extra_created`), and is passed as a callable so
   `entity.py` never imports the platform modules.
 - **Holds its OWN `native_value`, never the base startup baseline.** The
   sentinel `field_key` is never in `event.fields`, so `_apply_value` is a no-op

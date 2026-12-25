@@ -46,6 +46,7 @@ from homeassistant.util.enum import try_parse_enum
 from .const import DOMAIN, signal_receiver_noise
 from .entity import (
     RESTORE_EVENT_TIME,
+    PlatformEntities,
     Rtl433Entity,
     Rtl433ReceiverEntity,
     async_setup_receiver_platform,
@@ -707,7 +708,7 @@ async def async_setup_entry(
         hass,
         entry,
         async_add_entities,
-        PLATFORM,
-        Rtl433Sensor,
-        per_device_factory=Rtl433LastSeenSensor,
+        PlatformEntities(
+            PLATFORM, Rtl433Sensor, per_device_factory=Rtl433LastSeenSensor
+        ),
     )

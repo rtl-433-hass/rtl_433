@@ -45,6 +45,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import CONF_DEVICES, DEVICE_EVENT_TYPES, LOGGER
 from .entity import (
+    PlatformEntities,
     Rtl433Entity,
     async_setup_receiver_platform,
     async_upsert_event_types,
@@ -269,5 +270,5 @@ async def async_setup_entry(
 ) -> None:
     """Set up rtl_433 event entities for every device under the receiver entry."""
     await async_setup_receiver_platform(
-        hass, entry, async_add_entities, PLATFORM, Rtl433Event
+        hass, entry, async_add_entities, PlatformEntities(PLATFORM, Rtl433Event)
     )

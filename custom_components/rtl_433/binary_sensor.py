@@ -34,6 +34,7 @@ from homeassistant.helpers.restore_state import RestoredExtraData
 from .const import DOMAIN
 from .entity import (
     RESTORE_EVENT_TIME,
+    PlatformEntities,
     Rtl433Entity,
     Rtl433ReceiverEntity,
     async_setup_receiver_platform,
@@ -244,5 +245,8 @@ async def async_setup_entry(
     coordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([Rtl433ReceiverConnectivity(coordinator, entry.entry_id)])
     await async_setup_receiver_platform(
-        hass, entry, async_add_entities, PLATFORM, Rtl433BinarySensor
+        hass,
+        entry,
+        async_add_entities,
+        PlatformEntities(PLATFORM, Rtl433BinarySensor),
     )

@@ -34,6 +34,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable
 import dataclasses
 from datetime import datetime, timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from pyrtl_433.library import FieldDescriptor, Registry, lookup
@@ -743,14 +744,29 @@ async def async_upsert_event_types(
 # --------------------------------------------------------------------------- #
 # Receiver-wide platform setup (sensor + binary_sensor use the same flow).          #
 # --------------------------------------------------------------------------- #
+@dataclasses.dataclass(frozen=True, slots=True)
+class PlatformEntities:
+    """The entities one platform creates for each device.
+
+    ``per_device_factory`` is for a single entity that is not driven by a
+    field, such as the sensor platform's "Last seen" sensor. It is called once
+    per device, as ``per_device_factory(coordinator, entry_id, device_key,
+    model)``. Taking it as a callable keeps this module from importing the
+    platform modules. A platform that leaves it unset creates no such entity.
+    """
+
+    platform: str
+    entity_cls: Callable[..., Rtl433Entity]
+    per_device_factory: (
+        Callable[[Rtl433Coordinator, str, str, str], Rtl433Entity] | None
+    ) = None
+
+
 async def async_setup_receiver_platform(
     hass: HomeAssistant,
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
-    platform: str,
-    entity_cls: Callable[..., Rtl433Entity],
-    per_device_factory: Callable[[Rtl433Coordinator, str, str, str], Rtl433Entity]
-    | None = None,
+    entities: PlatformEntities,
 ) -> None:
     """Set up one entity platform for every device nested under the receiver entry.
 
@@ -758,74 +774,154 @@ async def async_setup_receiver_platform(
 
     1. creates entities for every device in ``entry.data[CONF_DEVICES]`` (unioned
        with the fields the coordinator already knows for that device);
-    2. subscribes to ``signal_new_device(entry_id)`` so a newly observed device's
-       entities are created at runtime (gated upstream by the discovery toggle);
+    2. subscribes to ``signal_new_device(entry_id)`` so the entities of a device
+       the user adopts are created at runtime;
     3. for each device, registers a ``signal_device_update`` listener that adds
        entities as previously unseen mapped fields arrive; and
     4. keeps ``entry.data[CONF_DEVICES]`` current via :func:`async_upsert_device`.
 
-    Both the ``sensor`` and ``binary_sensor`` platforms run this independently;
-    each only builds descriptors whose ``platform`` matches, and the devices-map
-    writes are idempotent unions so the two converge.
-
-    ``per_device_factory`` is an optional caller-supplied hook for a single
-    "extra" per-device entity that is not field-driven (e.g. the sensor
-    platform's synthetic Last-seen sensor). When set, it is invoked once per
-    device — in both the initial devices-map build and the new-device handler —
-    as ``per_device_factory(coordinator, entry.entry_id, device_key, model)``.
-    Passing it as a callable (rather than importing the entity class here) keeps
-    the dependency direction clean: ``entity.py`` does not import from the
-    platform modules. Callers that omit it (e.g. ``binary_sensor``) create no
-    extra entity.
+    Every platform runs this independently. Each only builds descriptors whose
+    ``platform`` matches, and the devices-map writes are idempotent unions, so
+    the platforms converge.
     """
-    coordinator: Rtl433Coordinator = hass.data[DOMAIN][entry.entry_id]
+    await _ReceiverPlatform(hass, entry, async_add_entities, entities).async_setup()
 
-    # Use the per-entry merged registry (shipped library + this receiver's user
-    # overrides) that the receiver built at setup and cached, so descriptor lookups
-    # never re-read the YAML files on the event loop.
-    registry: Registry | None = (
-        hass.data[DOMAIN]
-        .get(DATA_ENTRY_LIBRARY, {})
-        .get(entry.entry_id, (None, None))[0]
-    )
 
-    # Track created unique_ids per device_key so neither the initial build nor the
-    # dynamic-add handlers double-create entities for the same field.
-    created: dict[str, set[str]] = {}
-    # Per-device ``signal_device_update`` unsubscribe handles, so a removed device's
-    # listener can be torn down (and re-registered cleanly if it re-appears).
-    field_unsubs: dict[str, Callable[[], None]] = {}
-    # ``device_key``s whose optional ``per_device_factory`` extra entity has been
-    # created, so it is made exactly once per device across both creation paths.
-    extra_created: set[str] = set()
+class _ReceiverPlatform:
+    """One platform's entities for every device nested under a receiver entry.
 
-    def _calibration_for(device_key: str) -> dict[str, Any] | None:
-        """Return the validated per-device calibration record, or ``None``.
+    Entities are created from three places: the stored devices map at setup, a
+    device being adopted, and a device reporting a field for the first time.
+    This remembers what it has created, so that none of them creates the same
+    entity twice.
+    """
 
-        Read from the receiver's per-device record on every build so a reload picks up
-        a freshly-written calibration; ``None`` (no/none calibration) leaves the
-        consumption field on its library descriptor.
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry: ConfigEntry,
+        async_add_entities: AddEntitiesCallback,
+        entities: PlatformEntities,
+    ) -> None:
+        """Initialize with nothing created yet."""
+        self._hass = hass
+        self._entry = entry
+        self._async_add_entities = async_add_entities
+        self._entities = entities
+        self._coordinator: Rtl433Coordinator = hass.data[DOMAIN][entry.entry_id]
+        # The receiver's merged library (shipped plus its user overrides). It
+        # was cached at setup, so a descriptor lookup never re-reads the YAML
+        # files on the event loop.
+        self._registry: Registry | None = (
+            hass.data[DOMAIN]
+            .get(DATA_ENTRY_LIBRARY, {})
+            .get(entry.entry_id, (None, None))[0]
+        )
+        # The unique_ids created so far, by device key.
+        self._created: dict[str, set[str]] = {}
+        # The device keys whose ``per_device_factory`` entity has been created.
+        self._extra_created: set[str] = set()
+        # How to stop listening for the new fields of each device, by device
+        # key. Kept so that removing a device can stop its listener.
+        self._field_unsubs: dict[str, Callable[[], None]] = {}
+
+    async def async_setup(self) -> None:
+        """Create the entities of every stored device, then follow changes."""
+        # Lets ``async_remove_config_entry_device`` reach what this platform
+        # holds for a device.
+        self._coordinator.device_removers.append(self._remove_device)
+        self._entry.async_on_unload(self._teardown)
+
+        for device_key, record in self._entry.data.get(CONF_DEVICES, {}).items():
+            await self._async_add_stored_device(device_key, record)
+
+        self._entry.async_on_unload(
+            async_dispatcher_connect(
+                self._hass,
+                signal_new_device(self._entry.entry_id),
+                self._handle_new_device,
+            )
+        )
+
+    async def _async_add_stored_device(
+        self, device_key: str, record: dict[str, Any]
+    ) -> None:
+        """Create the entities of a device from its record in the devices map."""
+        model = record.get(CONF_MODEL, "")
+        fields = set(
+            record.get(DEVICE_FIELDS, [])
+        ) | self._coordinator.device_fields.get(device_key, set())
+        self._async_add_entities(
+            self._build(device_key, model, fields)
+            + self._build_extra(device_key, model)
+        )
+        # Store any field the coordinator knows of that the map does not.
+        await async_upsert_device(
+            self._hass, self._entry, device_key, model=model, fields=fields
+        )
+        self._listen_for_new_fields(device_key, model)
+
+    @callback
+    def _handle_new_device(self, device_key: str, model: str) -> None:
+        """Create the entities of a device that has just been adopted."""
+        fields = self._coordinator.device_fields.get(device_key, set())
+        new_entities = self._build(device_key, model, fields) + self._build_extra(
+            device_key, model
+        )
+        if new_entities:
+            self._async_add_entities(new_entities)
+        self._listen_for_new_fields(device_key, model)
+        self._hass.async_create_task(
+            async_upsert_device(
+                self._hass, self._entry, device_key, model=model, fields=fields
+            )
+        )
+
+    def _listen_for_new_fields(self, device_key: str, model: str) -> None:
+        """Add entities as a device reports fields it has not reported before.
+
+        Does nothing when already listening for this device, as when the
+        new-device signal fires for it a second time.
         """
-        record = entry.data.get(CONF_DEVICES, {}).get(device_key, {})
-        return normalize_calibration(record.get(DEVICE_CALIBRATION))
+        if device_key in self._field_unsubs:
+            return
+        self._field_unsubs[device_key] = async_dispatcher_connect(
+            self._hass,
+            signal_device_update(self._entry.entry_id, device_key),
+            partial(self._handle_new_fields, device_key, model),
+        )
 
-    def _descriptor_for(field_key: str, model: str) -> FieldDescriptor | None:
-        """Return a descriptor for this platform, or None to skip the field.
-
-        ``model`` makes the lookup model-aware: a model-scoped library entry for
-        ``(model, field_key)`` wins over the global flat entry.
-        """
-        descriptor = lookup(field_key, model, registry)
-        if descriptor is None or descriptor.platform != platform:
-            return None
-        return descriptor
+    @callback
+    def _handle_new_fields(
+        self, device_key: str, model: str, event: NormalizedEvent
+    ) -> None:
+        """Add entities for the fields of ``event`` that have none yet."""
+        incoming = set(event.fields)
+        new_entities = self._build(device_key, model, incoming)
+        if not new_entities:
+            return
+        # The dispatcher iterates over a copy of its listeners, so an entity
+        # created here never receives the frame that created it.
+        for entity in new_entities:
+            entity.note_creating_frame(event)
+        self._async_add_entities(new_entities)
+        # A new entity means at least one mapped field that is not stored yet.
+        # ``async_upsert_device`` only writes when the stored set grows.
+        mapped = {
+            field_key
+            for field_key in incoming
+            if self._descriptor_for(field_key, model) is not None
+        }
+        self._hass.async_create_task(
+            async_upsert_device(self._hass, self._entry, device_key, fields=mapped)
+        )
 
     def _build(
-        device_key: str, model: str, field_keys: Iterable[str]
+        self, device_key: str, model: str, field_keys: Iterable[str]
     ) -> list[Rtl433Entity]:
-        """Build (and dedupe by unique_id) entities for the given field keys."""
-        seen = created.setdefault(device_key, set())
-        calibration = _calibration_for(device_key)
+        """Build an entity for each given field that does not have one yet."""
+        seen = self._created.setdefault(device_key, set())
+        calibration = self._calibration_for(device_key)
         new_entities: list[Rtl433Entity] = []
         # Sorted because every caller passes a *set*, and set iteration order for
         # strings varies per process (PYTHONHASHSEED is not pinned). That order is
@@ -835,135 +931,81 @@ async def async_setup_receiver_platform(
         # which is deduped away, was previously decided by the hash seed. Sorting
         # makes it the same field on every run and every host.
         for field_key in sorted(field_keys):
-            descriptor = _descriptor_for(field_key, model)
+            descriptor = self._descriptor_for(field_key, model)
             if descriptor is None:
                 continue
-            # Highest precedence: overlay a per-device calibration onto the device's
-            # known consumption field(s), overriding the library descriptor.
+            # A per-device calibration overrides the library descriptor of the
+            # device's consumption fields.
             if calibration is not None and field_key in CONSUMPTION_FIELD_KEYS:
                 descriptor = _apply_calibration(descriptor, calibration)
-            unique_id = f"{entry.entry_id}:{device_key}:{descriptor.object_suffix}"
+            unique_id = (
+                f"{self._entry.entry_id}:{device_key}:{descriptor.object_suffix}"
+            )
             if unique_id in seen:
                 continue
             seen.add(unique_id)
             new_entities.append(
-                entity_cls(coordinator, entry.entry_id, device_key, model, descriptor)
+                self._entities.entity_cls(
+                    self._coordinator,
+                    self._entry.entry_id,
+                    device_key,
+                    model,
+                    descriptor,
+                )
             )
         return new_entities
 
-    def _build_extra(device_key: str, model: str) -> list[Rtl433Entity]:
-        """Build the optional once-per-device extra entity (e.g. Last-seen).
+    def _build_extra(self, device_key: str, model: str) -> list[Rtl433Entity]:
+        """Build the ``per_device_factory`` entity of a device, once.
 
-        Returns the single extra entity the first time it is asked for a given
-        ``device_key`` (and only when a factory was supplied), then ``[]`` on any
-        later call so both creation paths can append it unconditionally.
+        Returns an empty list when the platform has no factory, and on every
+        call for a device after the first, so that callers can always append
+        the result.
         """
-        if per_device_factory is None or device_key in extra_created:
+        factory = self._entities.per_device_factory
+        if factory is None or device_key in self._extra_created:
             return []
-        extra_created.add(device_key)
-        return [per_device_factory(coordinator, entry.entry_id, device_key, model)]
+        self._extra_created.add(device_key)
+        return [factory(self._coordinator, self._entry.entry_id, device_key, model)]
 
-    def _register_field_listener(device_key: str, model: str) -> None:
-        """Register a per-device listener that adds entities for new fields.
+    def _descriptor_for(self, field_key: str, model: str) -> FieldDescriptor | None:
+        """Return the descriptor of a field, or ``None`` if it is not ours.
 
-        Idempotent: if a listener is already registered for this device_key
-        (e.g. the new-device handler fires again before a removal) it is left in
-        place. The unsubscribe handle is kept in ``field_unsubs`` so a device
-        removal can tear it down (rather than relying solely on entry-unload).
+        A library entry scoped to ``model`` wins over the global one. A field
+        with no descriptor, or one for another platform, gets no entity here.
         """
-        if device_key in field_unsubs:
-            return
+        descriptor = lookup(field_key, model, self._registry)
+        if descriptor is None or descriptor.platform != self._entities.platform:
+            return None
+        return descriptor
 
-        @callback
-        def _handle_new_fields(event: NormalizedEvent) -> None:
-            """Add entities for any newly mapped field of this platform."""
-            incoming = set(event.fields)
-            new_entities = _build(device_key, model, incoming)
-            if not new_entities:
-                return
-            # The dispatcher iterates over a copy of its listeners, so an entity
-            # created here never receives the frame that created it.
-            for entity in new_entities:
-                entity.note_creating_frame(event)
-            async_add_entities(new_entities)
-            # New entities for this platform means at least one previously unseen
-            # mapped field; persist the mapped subset (``async_upsert_device``
-            # unions and only writes when the stored set actually grows).
-            mapped = {
-                field_key
-                for field_key in incoming
-                if _descriptor_for(field_key, model) is not None
-            }
-            hass.async_create_task(
-                async_upsert_device(hass, entry, device_key, fields=mapped)
-            )
+    def _calibration_for(self, device_key: str) -> dict[str, Any] | None:
+        """Return the validated calibration of a device, or ``None``.
 
-        field_unsubs[device_key] = async_dispatcher_connect(
-            hass,
-            signal_device_update(entry.entry_id, device_key),
-            _handle_new_fields,
-        )
+        Read from the device's stored record on every build, so that a reload
+        picks up a calibration that has just been saved.
+        """
+        record = self._entry.data.get(CONF_DEVICES, {}).get(device_key, {})
+        return normalize_calibration(record.get(DEVICE_CALIBRATION))
 
     @callback
-    def _remove_device(device_key: str) -> None:
-        """Forget a device's per-platform state when it is removed.
+    def _remove_device(self, device_key: str) -> None:
+        """Forget what was created for a device that is being removed.
 
-        Drops the dedup cache and tears down the per-device field listener so a
-        later event (with discovery on) recreates the device cleanly rather than
-        being skipped as "already created".
+        Without this, the device would be skipped as "already created" when it
+        is adopted again.
         """
-        created.pop(device_key, None)
-        extra_created.discard(device_key)
-        unsub = field_unsubs.pop(device_key, None)
+        self._created.pop(device_key, None)
+        self._extra_created.discard(device_key)
+        unsub = self._field_unsubs.pop(device_key, None)
         if unsub is not None:
             unsub()
 
-    # Let ``async_remove_config_entry_device`` reach this platform's per-device
-    # state; deregister on unload so a reloaded entry starts clean.
-    coordinator.device_removers.append(_remove_device)
-
     @callback
-    def _teardown() -> None:
-        for unsub in list(field_unsubs.values()):
+    def _teardown(self) -> None:
+        """Stop every listener, so that a reloaded entry starts clean."""
+        for unsub in list(self._field_unsubs.values()):
             unsub()
-        field_unsubs.clear()
-        if _remove_device in coordinator.device_removers:
-            coordinator.device_removers.remove(_remove_device)
-
-    entry.async_on_unload(_teardown)
-
-    # --- Initial build from the devices map ------------------------------- #
-    for device_key, rec in entry.data.get(CONF_DEVICES, {}).items():
-        model = rec.get(CONF_MODEL, "")
-        union = set(rec.get(DEVICE_FIELDS, [])) | coordinator.device_fields.get(
-            device_key, set()
-        )
-        async_add_entities(
-            _build(device_key, model, union) + _build_extra(device_key, model)
-        )
-        # Persist any coordinator-known fields not yet stored in the map.
-        await async_upsert_device(hass, entry, device_key, model=model, fields=union)
-        _register_field_listener(device_key, model)
-
-    # --- New-device dynamic add ------------------------------------------- #
-    @callback
-    def _handle_new_device(device_key: str, model: str) -> None:
-        """Create a newly observed device's entities for this platform."""
-        fields = coordinator.device_fields.get(device_key, set())
-        new_entities = _build(device_key, model, fields) + _build_extra(
-            device_key, model
-        )
-        if new_entities:
-            async_add_entities(new_entities)
-        _register_field_listener(device_key, model)
-        hass.async_create_task(
-            async_upsert_device(hass, entry, device_key, model=model, fields=fields)
-        )
-
-    entry.async_on_unload(
-        async_dispatcher_connect(
-            hass,
-            signal_new_device(entry.entry_id),
-            _handle_new_device,
-        )
-    )
+        self._field_unsubs.clear()
+        if self._remove_device in self._coordinator.device_removers:
+            self._coordinator.device_removers.remove(self._remove_device)
