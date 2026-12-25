@@ -149,7 +149,7 @@ class Rtl433Sensor(Rtl433Entity, RestoreSensor):
         self._seed_from_coordinator()
 
     def _requires_session_frame(self) -> bool:
-        """A restored measurement is not a reading of this process."""
+        """Require a frame, as a restored measurement was not read this session."""
         return True
 
     async def async_added_to_hass(self) -> None:

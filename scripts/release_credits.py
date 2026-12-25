@@ -115,7 +115,7 @@ def extract_commit_shas(body: str, repo: str) -> list[str]:
 
 
 def is_bot(user: dict[str, Any]) -> bool:
-    """True for GitHub Apps and bot accounts, which are never credited.
+    """Check whether a user is a GitHub App or bot account, which is never credited.
 
     ``type`` is authoritative, but the ``[bot]`` login suffix is checked too so a
     bot posting through a non-App account is still filtered.
@@ -126,7 +126,7 @@ def is_bot(user: dict[str, Any]) -> bool:
 
 
 def is_maintainer(association: str | None) -> bool:
-    """True when the PR author can push to the repo (so needs no credit)."""
+    """Check whether a PR author can push to the repo, and so needs no credit."""
     return str(association or "").upper() in MAINTAINER_ASSOCIATIONS
 
 

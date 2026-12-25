@@ -67,7 +67,7 @@ def _receiver_unique_id(host: str, port: int) -> str:
 
 
 def _has_radio_id(entry: ConfigEntry) -> bool:
-    """Whether a receiver is identified by a stable radio id.
+    """Check whether a receiver is identified by a stable radio id.
 
     A receiver added by hand is identified by its host and port instead, and a
     legacy one may have no unique_id at all.

@@ -292,7 +292,7 @@ _EMPTY_META: Final = _EntityMeta(icons={}, strings={})
 def _reading_icon(
     descriptor: FieldDescriptor, value: Any, meta: _EntityMeta
 ) -> str | None:
-    """The icon Home Assistant would give this field's entity, or ``None``.
+    """Return the icon Home Assistant would give this field's entity, or ``None``.
 
     Resolved the way core resolves it, in core's own order of precedence:
 
@@ -345,7 +345,7 @@ def _range_icon(ranges: list[tuple[float, str]], value: float) -> str | None:
 
 
 def _reading_name(descriptor: FieldDescriptor, meta: _EntityMeta) -> str:
-    """The entity name Home Assistant would show for this field.
+    """Return the entity name Home Assistant would show for this field.
 
     Mirrors what :class:`~.entity.Rtl433Entity` does with the same descriptor:
     an explicit library ``name`` wins, and a descriptor that deliberately
@@ -372,7 +372,7 @@ def _reading_name(descriptor: FieldDescriptor, meta: _EntityMeta) -> str:
 def _reading_state(
     descriptor: FieldDescriptor, raw: Any, meta: _EntityMeta
 ) -> tuple[Any, str | None]:
-    """The value the entity will hold, and the string its state will read as.
+    """Return the value the entity will hold, and the string its state reads as.
 
     One function for both because the two are the same question asked twice,
     and splitting them is what let the panel invent its own vocabulary:
@@ -920,7 +920,7 @@ def ws_subscribe_devices(
 
 
 def _mappings_yaml(entry: ConfigEntry) -> str:
-    """Render this receiver's mapping overrides as the YAML a user would type.
+    r"""Render this receiver's mapping overrides as the YAML a user would type.
 
     The overrides are stored as a plain nested mapping, and YAML is how the
     documentation writes them and how the options flow's editor showed them --
@@ -934,7 +934,7 @@ def _mappings_yaml(entry: ConfigEntry) -> str:
     ``allow_unicode=True`` matters more here than it looks. Units are exactly
     where non-ASCII characters live -- degrees, cubic metres, micrograms -- and
     without it PyYAML escapes them. A user who set one would re-open the editor
-    to ``"\\xB0C"`` and have to decode their own setting before they could
+    to ``"\xB0C"`` and have to decode their own setting before they could
     safely edit the line.
     """
     overrides = entry.data.get(CONF_USER_MAPPINGS) or {}

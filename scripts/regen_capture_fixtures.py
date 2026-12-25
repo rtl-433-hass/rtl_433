@@ -195,6 +195,7 @@ def render(events: list[dict]) -> str:
 
 
 def main() -> int:
+    """Regenerate the fixtures, or with ``--check`` report whether they are stale."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "--check",

@@ -251,16 +251,18 @@ class Rtl433Event(Rtl433Entity, EventEntity):
         self._trigger_event(event_type)
 
     async def _async_restore_state(self) -> None:
-        """No-op: HA's ``EventEntity.async_internal_added_to_hass`` restores the
-        last displayed event; there is no steady measurement state to restore."""
+        """Do nothing, as Home Assistant restores the last displayed event itself.
+
+        ``EventEntity.async_internal_added_to_hass`` does that, and an event has
+        no steady measurement state to restore besides.
+        """
 
     def _accepts_replay(self) -> bool:
         """Refuse replays: a press has no value to hold, only a moment to fire."""
         return False
 
     def _apply_value(self, raw_value: Any) -> None:
-        """No-op: ``Rtl433Event`` overrides ``_handle_dispatch`` and never calls
-        this."""
+        """Do nothing, as the overridden ``_handle_dispatch`` never calls this."""
 
 
 async def async_setup_entry(

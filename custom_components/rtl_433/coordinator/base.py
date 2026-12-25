@@ -144,9 +144,9 @@ class _TimeWeightedMean:
         self.value = value
 
     def take(self, now: float) -> float | None:
-        """The mean (0.1 dB) since the last take, then start the next interval.
+        """Return the mean (0.1 dB) since the last take, and start a new interval.
 
-        ``None`` when nothing has been in effect yet. A value set at the very
+        Returns ``None`` when nothing has been in effect yet. A value set at the very
         moment of the take (no time elapsed) is returned as is.
         """
         self._close(now)

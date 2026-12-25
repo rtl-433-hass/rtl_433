@@ -155,6 +155,7 @@ def _save(img: Image.Image, name: str, size) -> None:
 
 
 def main() -> None:
+    """Write the icon and the logo, each at both of the sizes the spec asks for."""
     icon = build_icon()
     _save(icon, "icon.png", 256)
     _save(icon, "icon@2x.png", 512)

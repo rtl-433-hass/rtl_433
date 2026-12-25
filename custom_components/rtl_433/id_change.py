@@ -132,7 +132,7 @@ def _kind(model: str, key: str) -> tuple[str, ...] | None:
 
 
 def _number(fields: dict[str, Any] | None, key: str) -> float | None:
-    """``fields[key]`` as a float when it is a real number, else ``None``."""
+    """Return ``fields[key]`` as a float, or ``None`` if it is not a number."""
     value = (fields or {}).get(key)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
@@ -140,7 +140,7 @@ def _number(fields: dict[str, Any] | None, key: str) -> float | None:
 
 
 def _temperature(fields: dict[str, Any] | None) -> float | None:
-    """The device's temperature in degrees C when it reports one, else ``None``."""
+    """Return a device's temperature in degrees C, or ``None`` if it has none."""
     celsius = _number(fields, "temperature_C")
     if celsius is not None:
         return celsius
@@ -149,7 +149,7 @@ def _temperature(fields: dict[str, Any] | None) -> float | None:
 
 
 def _humidity(fields: dict[str, Any] | None) -> float | None:
-    """The device's relative humidity in percent when it reports one."""
+    """Return a device's relative humidity in percent, or ``None`` if it has none."""
     return _number(fields, "humidity")
 
 
@@ -165,7 +165,7 @@ _READINGS: Final = (
 def _readings_agree(
     old_fields: dict[str, Any] | None, new_fields: dict[str, Any] | None
 ) -> bool:
-    """Whether every reading both devices report is within its tolerance."""
+    """Check whether every reading both devices report is within its tolerance."""
     for read, tolerance in _READINGS:
         old, new = read(old_fields), read(new_fields)
         if old is not None and new is not None and abs(new - old) > tolerance:
@@ -246,7 +246,7 @@ def _model(record: dict[str, Any], last_event: NormalizedEvent | None) -> str:
 
 
 def _could_be_successor(device: _QuietDevice, pending: PendingDevice) -> bool:
-    """Whether ``pending`` may be ``device`` transmitting under a new id."""
+    """Check whether ``pending`` may be ``device`` transmitting under a new id."""
     if device.heard is not None and device.heard >= pending.first_seen:
         # Still transmitting after the candidate appeared: two devices.
         return False
@@ -280,12 +280,15 @@ def _unambiguous(pairs: list[IdChange]) -> list[IdChange]:
 
 
 def _issue_id(entry: ConfigEntry, old_key: str) -> str:
-    """The per-receiver, per-device issue id (the device key is HA-safe already)."""
+    """Return the id of the repair issue for a device.
+
+    The device key needs no escaping, as it is already safe to use in an id.
+    """
     return f"{ISSUE_ID_CHANGED}_{entry.entry_id}_{old_key}"
 
 
 def _device_name(hass: HomeAssistant, entry: ConfigEntry, key: str) -> str:
-    """The name the user knows the device by, falling back to its key."""
+    """Return the name the user knows a device by, or its key if it has none."""
     device = dr.async_get(hass).async_get_device_by_identifier(
         (DOMAIN, f"{entry.entry_id}:{key}"), entry.entry_id
     )
@@ -295,7 +298,7 @@ def _device_name(hass: HomeAssistant, entry: ConfigEntry, key: str) -> str:
 
 
 def _duration(gap: timedelta | None) -> str:
-    """A gap as the repair card shows it: minutes, then hours, then days."""
+    """Format a gap for the repair card, in minutes, then hours, then days."""
     if gap is None:
         return "an unknown time"
     minutes = max(0, round(gap.total_seconds() / 60))
@@ -308,7 +311,7 @@ def _duration(gap: timedelta | None) -> str:
 def _placeholders(
     hass: HomeAssistant, entry: ConfigEntry, change: IdChange
 ) -> dict[str, str]:
-    """What the repair card and its confirm step show."""
+    """Return what the repair card and its confirm step show for a change."""
 
     def _temp(value: float | None) -> str:
         return "unknown" if value is None else f"{value:.1f} °C"
