@@ -169,7 +169,8 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
 
     All state is scoped to a single config entry, so multiple receivers coexist.
     Behavior is grouped into the mixins listed in the module docstring; every
-    runtime attribute those mixins read is declared in :meth:`__init__` below.
+    runtime attribute those mixins read is declared in :meth:`__init__` below,
+    or in one of the ``_init_*`` methods it calls.
 
     Public API:
         ``async_start()`` / ``async_stop()`` — lifecycle.
@@ -228,7 +229,11 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         ``clear_desired_state()`` to drop management.
     """
 
-    def __init__(
+    # Every parameter after ``entry`` is a keyword-only setting with a default,
+    # passed by name at each of the many places a coordinator is built. Bundling
+    # them would change all of those call sites, in the source and in the tests
+    # at once.
+    def __init__(  # noqa: PLR0913
         self,
         hass: HomeAssistant,
         entry: ConfigEntry,
@@ -282,7 +287,42 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # "classify everything as periodic".
         self.event_driven_keys_for_model = event_driven_keys_for_model
 
-        # --- Injectable hooks (wired by the integration setup) ----------------
+        self._init_hooks()
+        self._init_adoption(adopted_keys, ignored_keys)
+        self._init_device_state(session)
+        self._init_connection_state()
+        self._init_sdr_state()
+
+        # The injected HA shared session means the client will NOT close it on
+        # ``stop()`` (Home Assistant owns the session lifecycle). Events flow to
+        # ``_on_client_event`` (HA-side dispatch) and receiver-state changes to
+        # ``_emit_receiver_update``. No ``clock`` is injected: the coordinator has no
+        # deterministic time source of its own, so the client defaults to
+        # ``datetime.now(UTC)`` — the same wall clock ``dt_util.utcnow`` reads.
+        # ``event_tz`` is HA's configured zone, so an offset-less rtl_433 ``time``
+        # stamp is classified in that zone (matching the pre-extraction
+        # ``dt_util.as_utc`` behavior) rather than the host process zone — the two
+        # diverge when the container/OS zone differs from HA's configured zone.
+        self._client = Rtl433Client(
+            host,
+            port=port,
+            path=path,
+            secure=secure,
+            session=async_get_clientsession(hass),
+            skip_keys=self.skip_keys,
+            on_event=self._on_client_event,
+            on_hub_update=self._emit_receiver_update,
+            event_tz=dt_util.get_default_time_zone(),
+        )
+
+        self._init_noise_state()
+
+        self._started = False
+        self._watchdog_unsub: Callable[[], None] | None = None
+        self._noise_unsub: Callable[[], None] | None = None
+
+    def _init_hooks(self) -> None:
+        """Declare what the integration setup wires after construction."""
         self.new_device_callback: Callable[[str, str, bool], None] | None = None
         self.effective_timeout_resolver: Callable[[str], int | None] | None = None
         self.effective_clear_delay_resolver: Callable[[str], int] | None = None
@@ -329,7 +369,16 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # after the user deleted it.
         self.device_removers: list[Callable[[str], None]] = []
 
-        # --- Observation vs adoption -----------------------------------------
+    def _init_adoption(
+        self,
+        adopted_keys: set[str] | frozenset[str] | None,
+        ignored_keys: set[str] | frozenset[str] | None,
+    ) -> None:
+        """Declare which devices are adopted, ignored and pending.
+
+        A device is only ever created in Home Assistant once the user approves
+        it, and these three collections are what enforce that.
+        """
         # ``adopted`` is the in-memory mirror of ``entry.data[CONF_DEVICES]``,
         # the restart-safe record of every device the user has approved. It is
         # the gate on the event path: only an adopted key reaches the runtime
@@ -357,7 +406,11 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # neighbour's sensor names itself again the moment it transmits.
         self.ignored_models: dict[str, str] = {}
 
-        # --- Runtime state, all scoped to this config entry ------------------
+    def _init_device_state(self, session: ReceiverSession | None) -> None:
+        """Declare the runtime state of the adopted devices.
+
+        All of it is scoped to this config entry.
+        """
         # Every map below describes *adopted* devices only, so the availability
         # watchdog, diagnostics, and the entity platforms keep operating on
         # exactly the set of devices that exists in Home Assistant. Adopted
@@ -378,6 +431,8 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         self._logged_unmapped: dict[str, set[str]] = {}
         self._logged_timeouts: dict[str, int] = {}
 
+    def _init_connection_state(self) -> None:
+        """Declare what is tracked about the connection to the server."""
         # UTC time of the current successful connection (``None`` while
         # disconnected). Set on the connect edge and cleared on drop in
         # :meth:`_emit_receiver_update`; it anchors the pre-connection-backlog gate that
@@ -417,7 +472,8 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # on its first genuine post-connection event. Not persisted.
         self._discovered: set[str] = set()
 
-        # --- Managed-SDR desired state (restart-surviving) -------------------
+    def _init_sdr_state(self) -> None:
+        """Declare the managed SDR settings, which survive a restart."""
         # ``_desired`` maps a registry key -> the desired value HA wants applied;
         # ``_managed`` is the subset of registry keys HA is actively managing.
         # Both are persisted to a per-receiver ``Store`` keyed by ``entry_id`` so a
@@ -440,33 +496,14 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # knowing if the server hops, so that a frequency may have been left out.
         self._sdr_incomplete: bool = False
         self._store: _SdrStore = _SdrStore(
-            hass, SDR_STORE_VERSION, sdr_store_key(entry.entry_id)
+            self.hass, SDR_STORE_VERSION, sdr_store_key(self.entry.entry_id)
         )
 
-        # --- The transport client (owns the WS/HTTP transport) ---------------
-        # The injected HA shared session means the client will NOT close it on
-        # ``stop()`` (Home Assistant owns the session lifecycle). Events flow to
-        # ``_on_client_event`` (HA-side dispatch) and receiver-state changes to
-        # ``_emit_receiver_update``. No ``clock`` is injected: the coordinator has no
-        # deterministic time source of its own, so the client defaults to
-        # ``datetime.now(UTC)`` — the same wall clock ``dt_util.utcnow`` reads.
-        # ``event_tz`` is HA's configured zone, so an offset-less rtl_433 ``time``
-        # stamp is classified in that zone (matching the pre-extraction
-        # ``dt_util.as_utc`` behavior) rather than the host process zone — the two
-        # diverge when the container/OS zone differs from HA's configured zone.
-        self._client = Rtl433Client(
-            host,
-            port=port,
-            path=path,
-            secure=secure,
-            session=async_get_clientsession(hass),
-            skip_keys=self.skip_keys,
-            on_event=self._on_client_event,
-            on_hub_update=self._emit_receiver_update,
-            event_tz=dt_util.get_default_time_zone(),
-        )
+    def _init_noise_state(self) -> None:
+        """Declare the receiver noise readings.
 
-        # --- Receiver noise (see :meth:`_note_noise_reading`) -----------------
+        See :meth:`_note_noise_reading`.
+        """
         # The client's latest raw pair, as last seen by :meth:`_emit_receiver_update`;
         # a callback whose pair differs from it was fired by a noise log line.
         self._noise_raw: tuple[float | None, float | None] = (None, None)
@@ -480,11 +517,6 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # ``NOISE_PUBLISH_INTERVAL`` (the first reading at once).
         self._noise_published: float | None = None
         self._min_level_published: float | None = None
-
-        # --- Internal lifecycle handles --------------------------------------
-        self._started = False
-        self._watchdog_unsub: Callable[[], None] | None = None
-        self._noise_unsub: Callable[[], None] | None = None
 
     # ------------------------------------------------------------------ #
     # Client-backed read-only state                                      #

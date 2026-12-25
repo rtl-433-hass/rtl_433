@@ -186,7 +186,6 @@ split-on-trailing-comma = false
 # Functions that were over the complexity limits when the checks were added.
 # Each entry is removed by the commit that refactors the function; do not add
 # to this list.
-"custom_components/rtl_433/coordinator/base.py" = ["PLR0913", "PLR0915"]
 "scripts/release_credits.py" = ["PLR0911"]
 "tests/test_translations.py" = ["C901", "PLR0912"]
 
