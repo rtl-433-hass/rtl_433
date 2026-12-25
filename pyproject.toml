@@ -139,6 +139,7 @@ extend-exclude = [".ai"]
 select = [
     "B",       # flake8-bugbear
     "C90",     # mccabe cyclomatic complexity
+    "D",       # pydocstyle
     "E",       # pycodestyle errors
     "F",       # pyflakes
     "I",       # isort
@@ -168,6 +169,14 @@ max-branches = 12
 max-returns = 6
 max-statements = 50
 
+# Docstrings follow PEP 257: a one-line summary that starts with a verb and ends
+# with a period, then a blank line, then the detail.
+[tool.ruff.lint.pydocstyle]
+convention = "pep257"
+# A fixture is used as a value, so it is described as one ("A receiver with
+# one device."), the way a property is.
+property-decorators = ["pytest.fixture"]
+
 [tool.ruff.lint.isort]
 force-sort-within-sections = true
 known-first-party = ["custom_components", "homeassistant"]
@@ -179,6 +188,7 @@ split-on-trailing-comma = false
     "S101",    # assert is fine in tests
     "PLR2004", # Magic values are fine in tests
     "PLR0913", # A test takes one parameter per fixture it uses
+    "D1",      # A test whose name says what it tests needs no docstring
 ]
 # One-off asset generator with no tests: its drawing helper takes a canvas, a
 # point, a size and a style, and is not worth restructuring blind.

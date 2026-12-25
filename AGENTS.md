@@ -1374,6 +1374,9 @@ Full runbook:
   [complexity limits](CONTRIBUTING.md#complexity-limits) (`uvx ruff check .` and
   `uvx complexipy`). Over a limit means split the function into named steps;
   never raise the limit, add a `# noqa`, or extend an exemption list.
+- Follow [Writing readable code](CONTRIBUTING.md#writing-readable-code): short
+  verb-first docstring summaries, comments that say why, and refactors that
+  touch the source or the tests but not both.
 - Always open pull requests with a **conventional-commit-style title** that
   summarizes the branch's changes (e.g. `feat(rtl_433): add receiver observability
   sensors`), matching the commit convention above.

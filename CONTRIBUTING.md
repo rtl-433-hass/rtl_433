@@ -150,6 +150,30 @@ uvx complexipy     # cognitive complexity
 When a check fails, split the function into smaller functions named for what
 they do. Do not raise a limit or add a `# noqa` to get a change through.
 
+## Writing readable code
+
+The checks above catch a function that has grown too large. These conventions
+are what keep it from getting there, and ruff's `D` rules
+(`[tool.ruff.lint.pydocstyle]`) enforce the shape of the docstrings.
+
+- **A function does one thing, and its name says what.** When a function needs
+  comments to mark off its steps, make each step a function and move the comment
+  into its docstring.
+- **A docstring opens with a one-line summary that starts with a verb:**
+  `Return the device's temperature in degrees C, or None if it has none.` A
+  predicate reads `Check whether ...`. Anything more goes after a blank line.
+- **The rest of a docstring says what the signature cannot:** why the function
+  exists, what it deliberately leaves alone, and what a caller must know before
+  using it. Do not restate the code.
+- **A comment explains why, in a full sentence, on the line above the code.** If
+  it explains what the code does, rename something instead.
+- **A test checks one behaviour, and its docstring states that behaviour.** A
+  test whose name already says it needs none. A helper that builds something for
+  tests gets a docstring like any other function.
+
+Change the source or the tests in one commit, not both, wherever that is
+possible. Tests that pass unchanged are what show a refactor changed nothing.
+
 ## Tests
 
 ```bash
