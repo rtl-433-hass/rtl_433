@@ -137,16 +137,36 @@ extend-exclude = [".ai"]
 
 [tool.ruff.lint]
 select = [
-    "B",   # flake8-bugbear
-    "E",   # pycodestyle errors
-    "F",   # pyflakes
-    "I",   # isort
-    "SIM", # flake8-simplify
-    "UP",  # pyupgrade
+    "B",       # flake8-bugbear
+    "C90",     # mccabe cyclomatic complexity
+    "E",       # pycodestyle errors
+    "F",       # pyflakes
+    "I",       # isort
+    "PLR0911", # too many return statements
+    "PLR0912", # too many branches
+    "PLR0913", # too many parameters
+    "PLR0915", # too many statements
+    "SIM",     # flake8-simplify
+    "UP",      # pyupgrade
 ]
 ignore = [
     "E501", # line too long (handled by the formatter)
 ]
+
+# Complexity limits. A function over one of these is asking its reader to hold
+# too much in their head at once; split it into named steps instead of raising
+# the limit. Cognitive complexity, which weighs nesting, is checked separately
+# by complexipy (see [tool.complexipy] below).
+[tool.ruff.lint.mccabe]
+# McCabe's own threshold, and ruff's default.
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+# Pylint's defaults, written out so the limits are visible in one place.
+max-args = 5
+max-branches = 12
+max-returns = 6
+max-statements = 50
 
 [tool.ruff.lint.isort]
 force-sort-within-sections = true
@@ -158,13 +178,52 @@ split-on-trailing-comma = false
 "tests/*" = [
     "S101",    # assert is fine in tests
     "PLR2004", # Magic values are fine in tests
+    "PLR0913", # A test takes one parameter per fixture it uses
 ]
+# One-off asset generator with no tests: its drawing helper takes a canvas, a
+# point, a size and a style, and is not worth restructuring blind.
+"brands/*" = ["PLR0913"]
+# Functions that were over the complexity limits when the checks were added.
+# Each entry is removed by the commit that refactors the function; do not add
+# to this list.
+"custom_components/rtl_433/__init__.py" = ["C901", "PLR0915"]
+"custom_components/rtl_433/coordinator/base.py" = ["PLR0913", "PLR0915"]
+"custom_components/rtl_433/device_replace.py" = ["C901"]
+"custom_components/rtl_433/entity.py" = ["C901", "PLR0913", "PLR0915"]
+"custom_components/rtl_433/id_change.py" = ["C901"]
+"custom_components/rtl_433/migration.py" = ["C901", "PLR0912"]
+"custom_components/rtl_433/websocket_api.py" = ["PLR0911"]
+"scripts/release_credits.py" = ["PLR0911"]
+"tests/test_translations.py" = ["C901", "PLR0912"]
 
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
 line-ending = "lf"
 docstring-code-format = true
+
+# Cognitive complexity (https://complexipy.com). Where ruff's mccabe check counts
+# the paths through a function, this weighs how deeply they are nested, which
+# tracks how hard the function is to read. 15 is the tool's default and the
+# threshold SonarSource proposed with the metric.
+[tool.complexipy]
+paths = ["brands", "custom_components", "scripts", "tests"]
+max-complexity-allowed = 15
+# pre-commit names files explicitly; apply `exclude` to those too.
+force-exclude = true
+# Files holding a function that was over the limit when the check was added.
+# Each entry is removed by the commit that refactors the function; do not add
+# to this list.
+exclude = [
+    "custom_components/rtl_433/config_flow.py",
+    "custom_components/rtl_433/entity.py",
+    "custom_components/rtl_433/event.py",
+    "custom_components/rtl_433/id_change.py",
+    "custom_components/rtl_433/migration.py",
+    "custom_components/rtl_433/websocket_api.py",
+    "scripts/release_credits.py",
+    "tests/test_translations.py",
+]
 
 [tool.mutmut]
 # Mutation testing config (mutmut 3.x). mutmut copies source_paths plus the

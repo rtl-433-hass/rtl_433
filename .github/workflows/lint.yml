@@ -57,6 +57,36 @@ jobs:
           RUFF_VERSION: ${{ steps.ruff.outputs.version }}
         run: uvx "ruff@${RUFF_VERSION}" format --check .
 
+  complexity:
+    name: "Complexity"
+    runs-on: "ubuntu-latest"
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      # Same single Renovate-managed pin as Ruff above. Cyclomatic complexity
+      # is a ruff rule, so the Ruff job already covers it; this job adds the
+      # cognitive complexity check.
+      - name: Resolve pinned complexipy version
+        id: complexipy
+        run: |
+          version="$(grep -oP '^complexipy==\K.*' requirements_dev.txt)"
+          if [ -z "$version" ]; then
+            echo "::error::No 'complexipy==' pin found in requirements_dev.txt"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # No arguments: the paths and the limit come from [tool.complexipy] in
+      # pyproject.toml, so this checks exactly what a local run checks.
+      - name: Cognitive complexity check
+        env:
+          COMPLEXIPY_VERSION: ${{ steps.complexipy.outputs.version }}
+        run: uvx "complexipy@${COMPLEXIPY_VERSION}" --failed
+
   pre-commit:
     name: "pre-commit"
     runs-on: "ubuntu-latest"

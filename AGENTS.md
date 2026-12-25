@@ -1370,6 +1370,10 @@ Full runbook:
   receiver-connection gate).
 - Always run `pytest tests/` before proposing a change, and follow the
   conventional-commit and lint rules in [CONTRIBUTING.md](CONTRIBUTING.md).
+- Stay inside the
+  [complexity limits](CONTRIBUTING.md#complexity-limits) (`uvx ruff check .` and
+  `uvx complexipy`). Over a limit means split the function into named steps;
+  never raise the limit, add a `# noqa`, or extend an exemption list.
 - Always open pull requests with a **conventional-commit-style title** that
   summarizes the branch's changes (e.g. `feat(rtl_433): add receiver observability
   sensors`), matching the commit convention above.

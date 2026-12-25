@@ -110,9 +110,9 @@ uvx ruff check .          # lint
 uvx ruff format --check . # formatting check (drop --check to auto-format)
 ```
 
-Install and run the pre-commit hooks (ruff, ruff-format, codespell, plus the
-standard hygiene hooks for YAML/JSON/TOML, trailing whitespace, end-of-file,
-and line endings):
+Install and run the pre-commit hooks (ruff, ruff-format, complexipy, codespell,
+plus the standard hygiene hooks for YAML/JSON/TOML, trailing whitespace,
+end-of-file, and line endings):
 
 ```bash
 uv tool install pre-commit --with pre-commit-uv   # persistent install
@@ -122,6 +122,33 @@ pre-commit run --all-files
 
 For a one-off run without installing, use
 `uvx --with pre-commit-uv pre-commit run --all-files` (this is what CI runs).
+
+## Complexity limits
+
+A function that is hard to follow is hard to review and hard to change safely,
+so two checks cap how much one function may do. Both run locally (pre-commit)
+and in CI, and both read their limits from `pyproject.toml`:
+
+| Measure               | Tool                                                       | Limit |
+| --------------------- | ---------------------------------------------------------- | ----- |
+| Cyclomatic complexity | ruff `C901` (`[tool.ruff.lint.mccabe]`)                    | 10    |
+| Cognitive complexity  | [complexipy](https://complexipy.com) (`[tool.complexipy]`) | 15    |
+| Return statements     | ruff `PLR0911` (`[tool.ruff.lint.pylint]`)                 | 6     |
+| Branches              | ruff `PLR0912`                                             | 12    |
+| Parameters            | ruff `PLR0913` (not applied to tests)                      | 5     |
+| Statements            | ruff `PLR0915`                                             | 50    |
+
+Cyclomatic complexity counts the paths through a function; cognitive complexity
+also weighs how deeply they are nested, which is closer to how hard the function
+is to read. The limits are each tool's default.
+
+```bash
+uvx ruff check .   # cyclomatic complexity and the size limits
+uvx complexipy     # cognitive complexity
+```
+
+When a check fails, split the function into smaller functions named for what
+they do. Do not raise a limit or add a `# noqa` to get a change through.
 
 ## Tests
 
@@ -178,7 +205,7 @@ for the full workflow.
 Every pull request to `main` must pass:
 
 - **Lint** (`.github/workflows/lint.yml`) — `ruff check`, `ruff format --check`,
-  and the pre-commit hooks.
+  the `complexipy` cognitive complexity check, and the pre-commit hooks.
 - **Validate** (`.github/workflows/validate.yml`) — Home Assistant
   **hassfest** and **HACS** validation.
 - **Test** (`.github/workflows/test.yml`) — `pytest` on **Python 3.14** with
@@ -200,7 +227,8 @@ not a required check and does not run in the queue.
 ## Pull-request checklist
 
 - [ ] Commits and the PR title follow Conventional Commits.
-- [ ] `ruff check .` and `ruff format --check .` are clean (or run pre-commit).
+- [ ] `ruff check .`, `ruff format --check .` and `complexipy` are clean (or run
+      pre-commit).
 - [ ] `pytest tests/` passes.
 - [ ] Mutation score holds: no source file drops below its baseline in
       `scripts/mutation_baseline.json` (refresh it upward when you improve a file).

@@ -60,7 +60,7 @@
       ]
     },
     {
-      "matchPackageNames": ["ruff", "pre-commit", "codespell"],
+      "matchPackageNames": ["ruff", "pre-commit", "codespell", "complexipy"],
       "groupName": "dev dependencies",
       "description": "Group developer tooling updates into a single PR"
     },

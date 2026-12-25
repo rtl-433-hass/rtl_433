@@ -10,6 +10,9 @@
 # Linting and formatting (also run via .pre-commit-config.yaml)
 ruff==0.17.8
 
+# Cognitive complexity (also run via .pre-commit-config.yaml)
+complexipy==9.0.0
+
 # Git hook framework
 pre-commit==4.7.0
 

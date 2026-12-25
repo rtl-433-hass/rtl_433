@@ -1,7 +1,7 @@
 # See https://pre-commit.com for more information
 # See https://pre-commit.com/hooks.html for more hooks
 #
-# Ruff and codespell run via pre-commit-managed hook environments, so they work
+# Ruff, complexipy and codespell run via pre-commit-managed hook environments, so they work
 # in any local checkout (and in CI) without relying on a project virtualenv.
 # Run them with `pre-commit install` (auto-runs on commit) or a one-off
 # `uvx pre-commit run --all-files`.
@@ -17,6 +17,13 @@ repos:
         args: [--fix]
       # Formatter
       - id: ruff-format
+
+  - repo: https://github.com/rohaquinlop/complexipy-pre-commit
+    # Keep in sync with the complexipy== pin in requirements_dev.txt. The limit
+    # and the paths live in [tool.complexipy] in pyproject.toml.
+    rev: v9.0.0
+    hooks:
+      - id: complexipy
 
   - repo: https://github.com/codespell-project/codespell
     # Keep in sync with the codespell== pin in requirements_dev.txt.
