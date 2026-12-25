@@ -315,20 +315,33 @@ def _reading_icon(
     entry = meta.icons.get(descriptor.platform, {}).get(descriptor.device_class)
     if not entry:
         return None
+    return _value_icon(entry, value) or entry.get("default")
 
+
+def _value_icon(entry: dict[str, Any], value: Any) -> str | None:
+    """Return the icon a device class gives this value, or ``None`` for none.
+
+    ``entry`` is one device class from core's icon table. A boolean is checked
+    first because ``True`` is also an ``int``, and must not be read as the
+    number 1.
+    """
     if isinstance(value, bool):
-        if value:
-            return entry.get("state", {}).get("on") or entry.get("default")
-        return entry.get("default")
+        return entry.get("state", {}).get("on") if value else None
+    if isinstance(value, (int, float)):
+        return _range_icon(entry.get("range") or (), value)
+    return None
 
-    if (ranges := entry.get("range")) and isinstance(value, (int, float)):
-        chosen = None
-        for bound, icon in ranges:
-            if value >= bound:
-                chosen = icon
-        if chosen:
-            return chosen
-    return entry.get("default")
+
+def _range_icon(ranges: list[tuple[float, str]], value: float) -> str | None:
+    """Return the icon of the highest band ``value`` reaches, or ``None``.
+
+    ``ranges`` is sorted by lower bound, as :func:`_with_sorted_ranges` leaves it.
+    """
+    chosen = None
+    for bound, icon in ranges:
+        if value >= bound:
+            chosen = icon
+    return chosen
 
 
 def _reading_name(descriptor: FieldDescriptor, meta: _EntityMeta) -> str:

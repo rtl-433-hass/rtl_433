@@ -180,71 +180,74 @@ class Rtl433Event(Rtl433Entity, EventEntity):
         """
         field_key = self._descriptor.field_key
         if event.is_repaint:
-            # The availability watchdog re-dispatched the device's cached last
-            # frame purely to re-paint availability. The cached value is stale (it
-            # is whatever the device last transmitted, e.g. a doorbell's last
-            # ``secret_knock=0`` -> ``ring``), so firing it would emit a phantom
-            # event. Write state so the flipped ``available`` is picked up, then
-            # return without firing or persisting.
             LOGGER.debug(
                 "rtl_433 skipped watchdog re-paint for %s (no re-fire)",
                 self._device_key,
             )
-            self.async_write_ha_state()
-            return
-        if event.is_replay:
-            if field_key in event.fields:
-                value = event.fields[field_key]
-                event_time = event.event_time
-                age = (
-                    f"{(dt_util.utcnow() - event_time).total_seconds():.0f}s"
-                    if event_time is not None
-                    else "unknown"
-                )
-                LOGGER.debug(
-                    "rtl_433 ignored an old/duplicate %s reading '%s' for %s "
-                    "(model %s, reading time %s, age %s)",
-                    field_key,
-                    str(value),
-                    self._device_key,
-                    self._coordinator.devices[self._device_key].model
-                    if self._device_key in self._coordinator.devices
-                    else "",
-                    event_time.isoformat() if event_time is not None else "unknown",
-                    age,
-                )
-            self.async_write_ha_state()
-            return
-        if field_key in event.fields:
-            raw = event.fields[field_key]
-            event_type = resolve_event_type(self._descriptor, raw)
-            LOGGER.debug(
-                "rtl_433 fired %s for %s field=%s value=%s",
-                event_type,
-                self._device_key,
-                field_key,
-                raw,
-            )
-            # Append a newly-seen type BEFORE firing (HA validates against the
-            # current list) and schedule persistence (callback-safe).
-            if event_type not in self._attr_event_types:
-                LOGGER.debug(
-                    "rtl_433 %s registered new event_type %s",
-                    self._device_key,
-                    event_type,
-                )
-                self._attr_event_types.append(event_type)
-                self.hass.async_create_task(
-                    async_upsert_event_types(
-                        self.hass,
-                        self._coordinator.entry,
-                        self._device_key,
-                        field_key,
-                        [event_type],
-                    )
-                )
-            self._trigger_event(event_type)  # the type is the whole payload
+        elif event.is_replay:
+            self._log_suppressed_replay(event)
+        elif field_key in event.fields:
+            self._fire(event.fields[field_key])
+        # Written on every dispatch, fired or not, so a flipped ``available`` is
+        # picked up.
         self.async_write_ha_state()
+
+    def _log_suppressed_replay(self, event: NormalizedEvent) -> None:
+        """Log a replayed transmission that would have fired had it been live."""
+        field_key = self._descriptor.field_key
+        if field_key not in event.fields:
+            return
+        event_time = event.event_time
+        age = (
+            f"{(dt_util.utcnow() - event_time).total_seconds():.0f}s"
+            if event_time is not None
+            else "unknown"
+        )
+        LOGGER.debug(
+            "rtl_433 ignored an old/duplicate %s reading '%s' for %s "
+            "(model %s, reading time %s, age %s)",
+            field_key,
+            str(event.fields[field_key]),
+            self._device_key,
+            self._coordinator.devices[self._device_key].model
+            if self._device_key in self._coordinator.devices
+            else "",
+            event_time.isoformat() if event_time is not None else "unknown",
+            age,
+        )
+
+    def _fire(self, raw: Any) -> None:
+        """Fire the event type ``raw`` maps to, registering the type if new."""
+        field_key = self._descriptor.field_key
+        event_type = resolve_event_type(self._descriptor, raw)
+        LOGGER.debug(
+            "rtl_433 fired %s for %s field=%s value=%s",
+            event_type,
+            self._device_key,
+            field_key,
+            raw,
+        )
+        # Home Assistant validates a fired type against the current list, so a
+        # new type is appended before firing. Persisting it is scheduled, as
+        # this runs in a callback.
+        if event_type not in self._attr_event_types:
+            LOGGER.debug(
+                "rtl_433 %s registered new event_type %s",
+                self._device_key,
+                event_type,
+            )
+            self._attr_event_types.append(event_type)
+            self.hass.async_create_task(
+                async_upsert_event_types(
+                    self.hass,
+                    self._coordinator.entry,
+                    self._device_key,
+                    field_key,
+                    [event_type],
+                )
+            )
+        # The type is the whole payload.
+        self._trigger_event(event_type)
 
     async def _async_restore_state(self) -> None:
         """No-op: HA's ``EventEntity.async_internal_added_to_hass`` restores the

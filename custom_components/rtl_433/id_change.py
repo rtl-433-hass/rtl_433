@@ -63,7 +63,9 @@ from .const import CONF_DEVICES, CONF_MODEL, DOMAIN, LOGGER, signal_pending_upda
 from .device_replace import DeviceReplaceError, async_replace_device
 
 if TYPE_CHECKING:
-    from .coordinator import Rtl433Coordinator
+    from pyrtl_433.normalizer import NormalizedEvent
+
+    from .coordinator import PendingDevice, Rtl433Coordinator
 
 # How long an added device must have been silent before a candidate may stand in
 # for it. Long enough that a sensor between two transmissions (or a receiver
@@ -171,59 +173,100 @@ def _readings_agree(
     return True
 
 
+@dataclass(frozen=True, slots=True)
+class _QuietDevice:
+    """An added device that has been silent long enough to have changed its id."""
+
+    key: str
+    kind: tuple[str, ...]
+    # ``None`` when the device has not been heard since the receiver connected.
+    heard: datetime | None
+    fields: dict[str, Any] | None
+
+
 def find_id_changes(
     entry: ConfigEntry, coordinator: Rtl433Coordinator, now: datetime
 ) -> list[IdChange]:
     """Return every added device that has an unambiguous successor right now.
 
-    See the module docstring for the rules; each one is a filter below, and a
-    pair survives only if it passes all of them.
+    See the module docstring for the rules. Each helper below applies one of
+    them, and a pair survives only if it passes them all.
     """
-    records: dict[str, dict[str, Any]] = entry.data.get(CONF_DEVICES, {})
-    # When the device has not been heard this session, its silence is counted
-    # from the moment the receiver connected: nothing older is known.
-    connected_since: datetime | None = getattr(coordinator, "_connection_time", None)
+    candidates = _candidates_by_kind(entry, coordinator)
+    pairs = [
+        _id_change(device, pending)
+        for device in _quiet_devices(entry, coordinator, now)
+        for pending in candidates.get(device.kind, ())
+        if _could_be_successor(device, pending)
+    ]
+    return _unambiguous(pairs)
 
-    candidates: dict[tuple[str, ...], list[Any]] = {}
+
+def _candidates_by_kind(
+    entry: ConfigEntry, coordinator: Rtl433Coordinator
+) -> dict[tuple[str, ...], list[PendingDevice]]:
+    """Group the pending devices that have been heard often enough by kind."""
+    records = entry.data.get(CONF_DEVICES, {})
+    candidates: dict[tuple[str, ...], list[PendingDevice]] = {}
     for key, pending in coordinator.pending.items():
         if pending.count < MIN_SIGHTINGS or key in records:
             continue
         kind = _kind(pending.model, key)
         if kind is not None:
             candidates.setdefault(kind, []).append(pending)
+    return candidates
 
-    pairs: list[IdChange] = []
-    for old_key, record in records.items():
-        if old_key not in coordinator.adopted:
+
+def _quiet_devices(
+    entry: ConfigEntry, coordinator: Rtl433Coordinator, now: datetime
+) -> list[_QuietDevice]:
+    """Return the added devices that have been silent for at least ``SILENCE``."""
+    # When a device has not been heard this session, its silence is counted
+    # from the moment the receiver connected: nothing older is known.
+    connected_since: datetime | None = getattr(coordinator, "_connection_time", None)
+
+    quiet: list[_QuietDevice] = []
+    for key, record in entry.data.get(CONF_DEVICES, {}).items():
+        if key not in coordinator.adopted:
             continue
-        last_event = coordinator.devices.get(old_key)
-        model = record.get(CONF_MODEL) or (last_event.model if last_event else "")
-        kind = _kind(model, old_key)
-        if kind is None or kind not in candidates:
-            continue
-        heard = coordinator.last_seen.get(old_key)
+        last_event = coordinator.devices.get(key)
+        kind = _kind(_model(record, last_event), key)
+        heard = coordinator.last_seen.get(key)
         quiet_since = heard or connected_since
-        if quiet_since is None or now - quiet_since < SILENCE:
+        if kind is None or quiet_since is None or now - quiet_since < SILENCE:
             continue
-        old_fields = last_event.fields if last_event else None
-        for pending in candidates[kind]:
-            if heard is not None and heard >= pending.first_seen:
-                # Still transmitting after the candidate appeared: two devices.
-                continue
-            if not _readings_agree(old_fields, pending.fields):
-                continue
-            pairs.append(
-                IdChange(
-                    old_key=old_key,
-                    new_key=pending.key,
-                    old_temperature=_temperature(old_fields),
-                    new_temperature=_temperature(pending.fields),
-                    signal=pending.signal,
-                    gap=None if heard is None else pending.first_seen - heard,
-                )
-            )
+        fields = last_event.fields if last_event else None
+        quiet.append(_QuietDevice(key, kind, heard, fields))
+    return quiet
 
-    # Keep a pair only when neither side has a second option.
+
+def _model(record: dict[str, Any], last_event: NormalizedEvent | None) -> str:
+    """Return a device's stored model, falling back to the one last decoded."""
+    return record.get(CONF_MODEL) or (last_event.model if last_event else "")
+
+
+def _could_be_successor(device: _QuietDevice, pending: PendingDevice) -> bool:
+    """Whether ``pending`` may be ``device`` transmitting under a new id."""
+    if device.heard is not None and device.heard >= pending.first_seen:
+        # Still transmitting after the candidate appeared: two devices.
+        return False
+    return _readings_agree(device.fields, pending.fields)
+
+
+def _id_change(device: _QuietDevice, pending: PendingDevice) -> IdChange:
+    """Describe ``pending`` taking over from ``device``."""
+    return IdChange(
+        old_key=device.key,
+        new_key=pending.key,
+        old_temperature=_temperature(device.fields),
+        new_temperature=_temperature(pending.fields),
+        signal=pending.signal,
+        gap=None if device.heard is None else pending.first_seen - device.heard,
+    )
+
+
+def _unambiguous(pairs: list[IdChange]) -> list[IdChange]:
+    """Keep a pair only when neither of its devices appears in another pair."""
     per_old: dict[str, int] = {}
     per_new: dict[str, int] = {}
     for pair in pairs:

@@ -65,14 +65,41 @@ async def async_replace_device(
     replacement is normally a *pending* device -- heard but never added, so it has
     no stored record, no device row and no entities -- and re-keying onto such a
     key is the ordinary battery-swap case, not an edge one (the fold treats a
-    missing record as an empty one, and steps 1-3 simply find nothing to free).
-    ``old_key``, by contrast, must exist — there would otherwise be no settings,
-    and no device, to carry across.
+    missing record as an empty one, and the registry steps simply find nothing
+    to free). ``old_key``, by contrast, must exist — there would otherwise be no
+    settings, and no device, to carry across.
 
     Raises:
         DeviceReplaceError: when either key is empty, the keys are equal, or
             ``old_key`` has no record in the devices map.
     """
+    _validate_keys(entry, old_key, new_key)
+
+    # The order of these steps matters. See the module docstring.
+    _remove_duplicate(hass, entry, new_key)
+    _rekey_entities(hass, entry, old_key, new_key)
+    _repoint_device(hass, entry, old_key, new_key)
+    _fold_device_record(hass, entry, old_key, new_key)
+
+    # The platforms rebuild every entity from the updated devices map, and the
+    # coordinator's runtime dicts (``devices``, ``last_seen``, ``available``,
+    # ``_discovered``, ``pending``) are rebuilt from scratch.
+    #
+    # That is why no runtime state has to be copied across by hand, and why
+    # re-keying onto a pending candidate does not need the candidate evicted
+    # first: the old coordinator's in-memory pending list is discarded with it,
+    # and ``new_key`` is in the stored devices map by now, so the next frame for
+    # it is routed as an adopted device.
+    #
+    # The reload is kept even though ``async_update_entry`` may trigger the
+    # update listener itself: reloading twice is harmless, and doing it here
+    # makes the helper correct when called from a context that does not
+    # reload.
+    await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _validate_keys(entry: ConfigEntry, old_key: str, new_key: str) -> None:
+    """Raise unless ``old_key`` can be replaced by ``new_key``."""
     if not old_key or not new_key:
         raise DeviceReplaceError("Both the old and the new device key are required")
     if old_key == new_key:
@@ -80,54 +107,89 @@ async def async_replace_device(
     if old_key not in entry.data.get(CONF_DEVICES, {}):
         raise DeviceReplaceError(f"Unknown device key: {old_key}")
 
-    ent_reg = er.async_get(hass)
-    dev_reg = dr.async_get(hass)
-    old_prefix = f"{entry.entry_id}:{old_key}:"
-    new_prefix = f"{entry.entry_id}:{new_key}:"
 
-    # Step 1 — free the duplicate. The registry's entry view is live, so snapshot
-    # it with ``list(...)`` before removing anything.
+def _device_identifier(entry: ConfigEntry, device_key: str) -> tuple[str, str]:
+    """Return the device registry identifier for a nested device."""
+    return (DOMAIN, f"{entry.entry_id}:{device_key}")
+
+
+def _unique_id_prefix(entry: ConfigEntry, device_key: str) -> str:
+    """Return what the unique_id of every entity of a device starts with."""
+    return f"{entry.entry_id}:{device_key}:"
+
+
+def _remove_duplicate(hass: HomeAssistant, entry: ConfigEntry, new_key: str) -> None:
+    """Remove the entities and device already registered under ``new_key``.
+
+    This frees the unique_ids the surviving entities are about to take.
+    """
+    ent_reg = er.async_get(hass)
+    new_prefix = _unique_id_prefix(entry, new_key)
+    # The registry's entry view is live, so snapshot it before removing anything.
     for regent in list(er.async_entries_for_config_entry(ent_reg, entry.entry_id)):
         if regent.unique_id.startswith(new_prefix):
             ent_reg.async_remove(regent.entity_id)
 
+    dev_reg = dr.async_get(hass)
     duplicate = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, f"{entry.entry_id}:{new_key}"), entry.entry_id
+        _device_identifier(entry, new_key), entry.entry_id
     )
     if duplicate is not None:
         dev_reg.async_remove_device(duplicate.id)
 
-    # Step 2 — re-key the survivors onto the now-free unique_ids. Re-read the
-    # entries because step 1 mutated the registry. The suffix is sliced by
-    # ``len(old_prefix)`` rather than split on ":" so it is carried across
-    # byte-for-byte, matching the frozen unique_id template exactly.
+
+def _rekey_entities(
+    hass: HomeAssistant, entry: ConfigEntry, old_key: str, new_key: str
+) -> None:
+    """Move every entity of ``old_key`` onto the unique_ids of ``new_key``.
+
+    The rows are updated in place, never recreated, so each entity keeps its
+    ``entity_id`` and with it its recorder history.
+    """
+    ent_reg = er.async_get(hass)
+    old_prefix = _unique_id_prefix(entry, old_key)
+    new_prefix = _unique_id_prefix(entry, new_key)
     for regent in list(er.async_entries_for_config_entry(ent_reg, entry.entry_id)):
         if not regent.unique_id.startswith(old_prefix):
             continue
+        # Sliced by length, not split on ":", so the suffix is carried across
+        # byte-for-byte and still matches the frozen unique_id template.
         object_suffix = regent.unique_id[len(old_prefix) :]
         ent_reg.async_update_entity(
             regent.entity_id, new_unique_id=f"{new_prefix}{object_suffix}"
         )
 
-    # Step 3 — re-point the device row itself. ``name`` is deliberately untouched:
-    # a user-assigned ``name_by_user`` is a separate registry field that must be
-    # preserved, and the generated name is recomputed from the new key when the
-    # entities are rebuilt after the reload.
+
+def _repoint_device(
+    hass: HomeAssistant, entry: ConfigEntry, old_key: str, new_key: str
+) -> None:
+    """Give the device row of ``old_key`` the identifiers of ``new_key``.
+
+    ``name`` is deliberately untouched: a user-assigned ``name_by_user`` is a
+    separate registry field that must be preserved, and the generated name is
+    recomputed from the new key when the entities are rebuilt after the reload.
+    """
+    dev_reg = dr.async_get(hass)
     old_device = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, f"{entry.entry_id}:{old_key}"), entry.entry_id
+        _device_identifier(entry, old_key), entry.entry_id
     )
     if old_device is not None:
         dev_reg.async_update_device(
-            old_device.id,
-            new_identifiers={(DOMAIN, f"{entry.entry_id}:{new_key}")},
+            old_device.id, new_identifiers={_device_identifier(entry, new_key)}
         )
 
-    # Step 4 — fold the stored record onto the new key. Deep-copy the map the way
-    # ``async_upsert_device`` does so nested dicts are never shared with
-    # ``entry.data``. Starting from the old record is what carries the user's
-    # deliberate settings (timeout override, calibration, motion clear delay,
-    # event types) across; only ``fields`` is unioned and only ``model`` falls
-    # back to the new record.
+
+def _fold_device_record(
+    hass: HomeAssistant, entry: ConfigEntry, old_key: str, new_key: str
+) -> None:
+    """Store the record of ``old_key`` under ``new_key`` in the devices map.
+
+    Starting from the old record is what carries the user's deliberate settings
+    (timeout override, calibration, motion clear delay, event types) across.
+    Only ``fields`` is unioned, and only ``model`` falls back to the new record.
+    """
+    # Copy the map the way ``async_upsert_device`` does, so nested dicts are
+    # never shared with ``entry.data``.
     devices: dict[str, dict[str, Any]] = {
         k: dict(v) for k, v in entry.data.get(CONF_DEVICES, {}).items()
     }
@@ -147,20 +209,3 @@ async def async_replace_device(
     hass.config_entries.async_update_entry(
         entry, data={**entry.data, CONF_DEVICES: devices}
     )
-
-    # Step 5 -- reload the entry. The platforms rebuild every entity from the
-    # updated devices map, and the coordinator's runtime dicts (``devices``,
-    # ``last_seen``, ``available``, ``_discovered``, ``pending``) are rebuilt
-    # from scratch.
-    #
-    # That is why no runtime state has to be copied across by hand, and why
-    # re-keying onto a pending candidate does not need the candidate evicted
-    # first: the old coordinator's in-memory pending list is discarded with it,
-    # and ``new_key`` is in the stored devices map by now, so the next frame for
-    # it is routed as an adopted device.
-    #
-    # The reload is kept even though ``async_update_entry`` may trigger the
-    # update listener itself: reloading twice is harmless, and doing it here
-    # makes the helper correct when called from a context that does not
-    # reload.
-    await hass.config_entries.async_reload(entry.entry_id)

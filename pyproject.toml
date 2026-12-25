@@ -188,11 +188,8 @@ split-on-trailing-comma = false
 # to this list.
 "custom_components/rtl_433/__init__.py" = ["C901", "PLR0915"]
 "custom_components/rtl_433/coordinator/base.py" = ["PLR0913", "PLR0915"]
-"custom_components/rtl_433/device_replace.py" = ["C901"]
 "custom_components/rtl_433/entity.py" = ["C901", "PLR0913", "PLR0915"]
-"custom_components/rtl_433/id_change.py" = ["C901"]
 "custom_components/rtl_433/migration.py" = ["C901", "PLR0912"]
-"custom_components/rtl_433/websocket_api.py" = ["PLR0911"]
 "scripts/release_credits.py" = ["PLR0911"]
 "tests/test_translations.py" = ["C901", "PLR0912"]
 
@@ -217,10 +214,7 @@ force-exclude = true
 exclude = [
     "custom_components/rtl_433/config_flow.py",
     "custom_components/rtl_433/entity.py",
-    "custom_components/rtl_433/event.py",
-    "custom_components/rtl_433/id_change.py",
     "custom_components/rtl_433/migration.py",
-    "custom_components/rtl_433/websocket_api.py",
     "scripts/release_credits.py",
     "tests/test_translations.py",
 ]
