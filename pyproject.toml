@@ -189,7 +189,6 @@ split-on-trailing-comma = false
 "custom_components/rtl_433/__init__.py" = ["C901", "PLR0915"]
 "custom_components/rtl_433/coordinator/base.py" = ["PLR0913", "PLR0915"]
 "custom_components/rtl_433/entity.py" = ["C901", "PLR0913", "PLR0915"]
-"custom_components/rtl_433/migration.py" = ["C901", "PLR0912"]
 "scripts/release_credits.py" = ["PLR0911"]
 "tests/test_translations.py" = ["C901", "PLR0912"]
 
@@ -213,7 +212,6 @@ force-exclude = true
 # to this list.
 exclude = [
     "custom_components/rtl_433/entity.py",
-    "custom_components/rtl_433/migration.py",
     "scripts/release_credits.py",
     "tests/test_translations.py",
 ]

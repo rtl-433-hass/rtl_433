@@ -5,9 +5,8 @@ shape to the current one — it is deliberately separate from the steady-state
 lifecycle in ``__init__.py``:
 
 * :func:`async_migrate_entry` — the config-entry ``VERSION`` 1 → 2 migration (the
-  0.1.0 per-device-entry model → the receiver model) plus the minor-version bumps that
-  seed user mappings, disable legacy "Last seen" sensors, drop the legacy global
-  availability timeout, and strip the retired discovery toggle.
+  0.1.0 per-device-entry model → the receiver model), then one step per minor
+  version, listed in order in ``_MINOR_STEPS``.
 * :func:`_migrate_receiver_entry` / :func:`_rehome_device_objects` — fold legacy child
   device entries into the receiver and re-home their registry objects first.
 * :func:`_cleanup_phantom_unknown_device` /
@@ -20,7 +19,7 @@ lifecycle in ``__init__.py``:
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Final
 
 from pyrtl_433.library import (
     USER_OVERRIDE_FILENAME,
@@ -416,6 +415,182 @@ async def _migrate_receiver_entry(
         await hass.config_entries.async_remove(child.entry_id)
 
 
+def _migrate_legacy_device_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Migrate a version 1 device entry that is processed before its receiver.
+
+    Its registry objects are re-homed to the parent receiver before anything
+    can remove this entry. The receiver's own migration is still what folds the
+    field and override state into its devices map, and removes this entry.
+    """
+    receiver_id = entry.data.get(CONF_RECEIVER_ENTRY_ID)
+    if receiver_id:
+        _rehome_device_objects(hass, entry, receiver_id)
+    hass.config_entries.async_update_entry(entry, version=2, minor_version=2)
+
+
+def _minor_version(entry: ConfigEntry) -> int:
+    """Return the minor version of an entry, reading a missing one as 1."""
+    return entry.minor_version or 1
+
+
+async def _seed_user_mappings(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Copy the legacy mappings file into this receiver's stored user mappings.
+
+    The file is read once, in the executor, and is never modified or deleted.
+    Each entry migrates independently, so every existing receiver gets its own
+    copy of the file contents.
+    """
+    overrides = await hass.async_add_executor_job(
+        _read_legacy_overrides, hass.config.path(USER_OVERRIDE_FILENAME)
+    )
+    hass.config_entries.async_update_entry(
+        entry,
+        data={**entry.data, CONF_USER_MAPPINGS: overrides},
+        version=2,
+        minor_version=2,
+    )
+
+
+async def _disable_last_seen_sensors(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Disable the "Last seen" sensors that already exist.
+
+    The sensor now ships disabled by default, and this makes existing installs
+    match. It runs once, so a user who later re-enables one keeps it.
+    """
+    _disable_existing_last_seen_sensors(hass, entry, er.async_get(hass))
+    hass.config_entries.async_update_entry(entry, version=2, minor_version=3)
+
+
+def _drop_legacy_default_timeout(
+    hass: HomeAssistant, entry: ConfigEntry, minor_version: int, message: str
+) -> None:
+    """Remove a receiver timeout that is exactly the old global default.
+
+    A stored receiver timeout masks the per-device-type defaults, so an entry
+    holding the old default (600s) would expire its event-driven devices. A
+    timeout the user deliberately set to anything else is preserved.
+
+    ``message`` is logged, with the timeout and the receiver's title, when a
+    timeout is removed.
+    """
+    new_options = dict(entry.options)
+    if (
+        new_options.get(CONF_AVAILABILITY_TIMEOUT)
+        == LEGACY_DEFAULT_AVAILABILITY_TIMEOUT
+    ):
+        del new_options[CONF_AVAILABILITY_TIMEOUT]
+        LOGGER.info(message, LEGACY_DEFAULT_AVAILABILITY_TIMEOUT, entry.title)
+    hass.config_entries.async_update_entry(
+        entry, options=new_options, version=2, minor_version=minor_version
+    )
+
+
+async def _drop_default_timeout(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Let the per-device-type availability defaults apply.
+
+    The availability timeout grew defaults that depend on the kind of device:
+    never expire for event-driven door, motion and button sensors, and the
+    periodic default for the rest.
+    """
+    _drop_legacy_default_timeout(
+        hass,
+        entry,
+        minor_version=4,
+        message=(
+            "Removed the old %ss availability timeout from receiver %s; "
+            "per-device-type defaults now apply"
+        ),
+    )
+
+
+async def _standardize_doorbell_types(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Rewrite stored doorbell event types to Home Assistant's standard ones.
+
+    The doorbell event entity now fires ``ring`` and ``secret_knock`` instead of
+    the raw ``"0"`` and ``"1"``. Rewriting what is already stored keeps the
+    device-trigger subtypes consistent. No entity is removed.
+    """
+    _migrate_doorbell_event_types(hass, entry)
+    hass.config_entries.async_update_entry(entry, version=2, minor_version=5)
+
+
+async def _enable_event_driven_last_seen(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Re-enable the "Last seen" sensor of every event-driven device.
+
+    Event-driven devices now never expire, which makes this sensor their only
+    freshness signal. Only the sensors this integration disabled at minor 3 are
+    re-enabled. One the user disabled is left alone.
+    """
+    await _enable_last_seen_for_event_driven_devices(hass, entry, er.async_get(hass))
+    hass.config_entries.async_update_entry(entry, version=2, minor_version=6)
+
+
+async def _drop_resaved_default_timeout(
+    hass: HomeAssistant, entry: ConfigEntry
+) -> None:
+    """Repeat the minor 4 cleanup for entries that re-acquired the timeout.
+
+    The options flow used to write the default availability timeout back into
+    ``entry.options`` on every save, which masked the per-device-type defaults
+    again: doorbells, motion sensors and contacts expired at the periodic
+    timeout, taking their battery and signal sensors unavailable with them.
+
+    The options flow no longer writes that value, so an entry cannot re-acquire
+    it after this step.
+    """
+    _drop_legacy_default_timeout(
+        hass,
+        entry,
+        minor_version=7,
+        message=(
+            "Removed the default %ss availability timeout re-saved into the "
+            "options of receiver %s; per-device-type defaults now apply"
+        ),
+    )
+
+
+async def _strip_discovery_toggle(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove the retired ``discovery_enabled`` key from data and options.
+
+    Discovery stopped being a toggle: every heard device waits in the pending
+    list until the user adopts it, so the flag gates nothing. Removing it keeps
+    a stale value out of diagnostics and config-entry exports.
+
+    Only that one key is dropped, so ``CONF_DEVICES`` (every adopted device, its
+    overrides and its calibration) survives byte-for-byte.
+    """
+    # ``data`` and ``options`` are passed only when the key was there. Most
+    # entries never carried it, and rewriting a mapping that did not change
+    # fires the update listener, which on a loaded receiver is a chance to
+    # reload for nothing.
+    changes: dict[str, Any] = {}
+    if _RETIRED_DISCOVERY_KEY in entry.data:
+        changes["data"] = {
+            k: v for k, v in entry.data.items() if k != _RETIRED_DISCOVERY_KEY
+        }
+    if _RETIRED_DISCOVERY_KEY in entry.options:
+        changes["options"] = {
+            k: v for k, v in entry.options.items() if k != _RETIRED_DISCOVERY_KEY
+        }
+    hass.config_entries.async_update_entry(entry, **changes, version=2, minor_version=8)
+
+
+# The minor versions of version 2 after the first, each with the step that
+# brings an entry up to it. A step writes the minor version it is listed under.
+# Every step is a coroutine, whether or not it awaits, so that
+# ``async_migrate_entry`` can run them all the same way.
+_MINOR_STEPS: Final = (
+    (3, _disable_last_seen_sensors),
+    (4, _drop_default_timeout),
+    (5, _standardize_doorbell_types),
+    (6, _enable_event_driven_last_seen),
+    (7, _drop_resaved_default_timeout),
+    (8, _strip_discovery_toggle),
+)
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Migrate a config entry from the 0.1.0 per-device model to the receiver model.
 
@@ -432,165 +607,30 @@ async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     receiver later folds + removes it. Either ordering converges on the same
     invariant, and re-running is safe.
 
-    Version 2 minor 2 additionally seeds the receiver's
-    ``entry.data[CONF_USER_MAPPINGS]`` from any pre-existing
-    ``<config>/rtl_433_mappings.yaml`` (read once, in the executor, never
-    modified or deleted). Version 2 minor 3 disables any already-created
-    "Last seen" sensors, which now ship disabled-by-default. Version 2 minor 4
-    drops a receiver availability timeout still pinned to the legacy global default
-    (600s) so the new device-class defaults apply. Version 2 minor 5 rewrites any
-    already-persisted doorbell ``event_types`` from the raw ``"0"``/``"1"`` strings
-    to the standardized ``"ring"``/``"secret_knock"`` types. Entries created at the
-    current minor version skip these steps; new receivers added after the upgrade start
-    with no mappings and their "Last seen" sensors already disabled. Version 2
-    minor 6 re-enables the "Last seen" sensor for event-driven devices (which now
-    never expire, making it their only freshness signal) — only instances the
-    integration disabled, not ones the user disabled. Version 2 minor 7 repeats the
-    minor-4 cleanup: it drops a receiver availability timeout still pinned to the legacy
-    global default (600s) that the options flow re-persisted on save, which masked
-    the device-class defaults again (expiring event-driven devices); the options
-    flow no longer writes that sentinel, so this heal is final. Version 2 minor 8
-    strips the retired ``discovery_enabled`` key, which no longer gates anything
-    now that a device is only created once the user adopts it.
+    Within version 2, each minor version has one step, and an entry runs every
+    step above its own minor version in order. See ``_seed_user_mappings`` for
+    minor 2 and ``_MINOR_STEPS`` for the rest. An entry created at the current
+    minor version runs none of them.
+
+    Returns:
+        ``False`` for an entry from a newer version, as a downgrade is not
+        supported, and ``True`` otherwise.
     """
     if entry.version > 2:
-        # Downgrade from a future schema is unsupported.
         return False
 
     if entry.version == 1:
-        is_device = entry.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_DEVICE
-        if is_device:
-            # A legacy device entry processed on its own: protect its registry
-            # objects by re-homing them to the parent receiver before anything can
-            # remove this entry. The receiver migration remains responsible for
-            # folding the field/override state and removing this entry.
-            receiver_id = entry.data.get(CONF_RECEIVER_ENTRY_ID)
-            if receiver_id:
-                _rehome_device_objects(hass, entry, receiver_id)
-            hass.config_entries.async_update_entry(entry, version=2, minor_version=2)
+        if entry.data.get(CONF_ENTRY_TYPE) == ENTRY_TYPE_DEVICE:
+            _migrate_legacy_device_entry(hass, entry)
             return True
-
-        # Receiver entry: consolidate all children into the devices map.
+        # A receiver entry consolidates all of its children into its devices map.
         await _migrate_receiver_entry(hass, entry)
 
-    if entry.version < 2 or (entry.minor_version or 1) < 2:
-        # Seed this receiver's stored user mappings from the legacy file (read only
-        # during migration). Each entry migrates independently, so every
-        # existing receiver gets its own copy of the file contents.
-        overrides = await hass.async_add_executor_job(
-            _read_legacy_overrides, hass.config.path(USER_OVERRIDE_FILENAME)
-        )
-        hass.config_entries.async_update_entry(
-            entry,
-            data={**entry.data, CONF_USER_MAPPINGS: overrides},
-            version=2,
-            minor_version=2,
-        )
+    if entry.version < 2 or _minor_version(entry) < 2:
+        await _seed_user_mappings(hass, entry)
 
-    if (entry.minor_version or 1) < 3:
-        # The "Last seen" sensor now ships disabled-by-default; disable any
-        # already-created instances so existing installs match. Gated by the
-        # minor-version bump so a user who later re-enables one keeps it.
-        _disable_existing_last_seen_sensors(hass, entry, er.async_get(hass))
-        hass.config_entries.async_update_entry(entry, version=2, minor_version=3)
-
-    if (entry.minor_version or 1) < 4:
-        # The availability timeout grew device-class-aware defaults (never-expire
-        # for event-driven door/motion/button sensors, the periodic default for
-        # the rest). Entries that persisted the old global default (600s) as an
-        # explicit receiver option would mask those per-class defaults, so drop that
-        # exact value and let the class default apply. A receiver timeout the user
-        # deliberately set to anything else is preserved.
-        new_options = dict(entry.options)
-        if (
-            new_options.get(CONF_AVAILABILITY_TIMEOUT)
-            == LEGACY_DEFAULT_AVAILABILITY_TIMEOUT
-        ):
-            del new_options[CONF_AVAILABILITY_TIMEOUT]
-            LOGGER.info(
-                "Removed the old %ss availability timeout from receiver %s; "
-                "per-device-type defaults now apply",
-                LEGACY_DEFAULT_AVAILABILITY_TIMEOUT,
-                entry.title,
-            )
-        hass.config_entries.async_update_entry(
-            entry, options=new_options, version=2, minor_version=4
-        )
-
-    if (entry.minor_version or 1) < 5:
-        # The doorbell event entity now fires the standardized Home Assistant
-        # doorbell types instead of the raw ``"0"``/``"1"`` strings. Rewrite any
-        # already-persisted raw doorbell ``event_types`` to the mapped values so
-        # stored device-trigger subtypes stay consistent. Idempotent and removes
-        # no entity (the doorbell unique_id/object_suffix are unchanged).
-        _migrate_doorbell_event_types(hass, entry)
-        hass.config_entries.async_update_entry(entry, version=2, minor_version=5)
-
-    if (entry.minor_version or 1) < 6:
-        # Event-driven devices now never expire, so their "Last seen" sensor
-        # ships enabled-by-default (their only freshness signal). Re-enable the
-        # already-created instances the integration disabled at minor 3 for those
-        # devices, leaving user-disabled ones alone.
-        await _enable_last_seen_for_event_driven_devices(
-            hass, entry, er.async_get(hass)
-        )
-        hass.config_entries.async_update_entry(entry, version=2, minor_version=6)
-
-    if (entry.minor_version or 1) < 7:
-        # The options flow used to re-persist the plain default availability
-        # timeout into ``entry.options`` on every save, which re-masked the
-        # device-class defaults that minor 4 had cleared — so event-driven devices
-        # (doorbells/motion/contacts) wrongly expired at the periodic timeout
-        # again, taking their battery/RSSI/SNR/noise sensors unavailable. Re-strip
-        # that exact sentinel (identical to the minor-4 cleanup) so the class
-        # defaults apply again; a receiver timeout the user deliberately set to anything
-        # else is preserved. The options flow no longer writes the sentinel, so the
-        # entry cannot re-acquire it after this one-time heal.
-        new_options = dict(entry.options)
-        if (
-            new_options.get(CONF_AVAILABILITY_TIMEOUT)
-            == LEGACY_DEFAULT_AVAILABILITY_TIMEOUT
-        ):
-            del new_options[CONF_AVAILABILITY_TIMEOUT]
-            LOGGER.info(
-                "Removed the default %ss availability timeout re-saved into the "
-                "options of receiver %s; per-device-type defaults now apply",
-                LEGACY_DEFAULT_AVAILABILITY_TIMEOUT,
-                entry.title,
-            )
-        hass.config_entries.async_update_entry(
-            entry, options=new_options, version=2, minor_version=7
-        )
-
-    if (entry.minor_version or 1) < 8:
-        # Discovery stopped being a toggle: every heard device waits in the
-        # coordinator's pending list until the user adopts it, so the per-receiver
-        # ``discovery_enabled`` flag gates nothing. Strip it from both data and
-        # options so no stale value survives into diagnostics or a config-entry
-        # export. Adopted devices and their settings are untouched.
-        #
-        # Deliberately narrow: the rebuilt mappings drop that one key and
-        # nothing else, so ``CONF_DEVICES`` -- every adopted device, its
-        # per-device overrides and its calibration -- survives byte-for-byte.
-        #
-        # The strip and the version bump are one migration, so they are one
-        # write, as in the minor-4 and minor-7 steps above. ``data`` / ``options``
-        # are passed only when the key was actually there: the vast majority of
-        # entries reaching this step never carried it (it was optional, and
-        # every entry gets the bump), and rewriting mappings that did not change
-        # fires the update listener with a fresh ``entry.data`` for nothing --
-        # which on a loaded receiver is a chance to reload for nothing.
-        changes: dict[str, Any] = {}
-        if _RETIRED_DISCOVERY_KEY in entry.data:
-            changes["data"] = {
-                k: v for k, v in entry.data.items() if k != _RETIRED_DISCOVERY_KEY
-            }
-        if _RETIRED_DISCOVERY_KEY in entry.options:
-            changes["options"] = {
-                k: v for k, v in entry.options.items() if k != _RETIRED_DISCOVERY_KEY
-            }
-        hass.config_entries.async_update_entry(
-            entry, **changes, version=2, minor_version=8
-        )
+    for minor_version, migrate in _MINOR_STEPS:
+        if _minor_version(entry) < minor_version:
+            await migrate(hass, entry)
 
     return True
