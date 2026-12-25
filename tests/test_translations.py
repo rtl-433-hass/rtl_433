@@ -69,7 +69,7 @@ def _literal(node: ast.expr | None) -> str | None:
 
 
 def _source(module: str) -> str:
-    """The flow module's source, as it sits on disk under this test run."""
+    """Return the flow module's source, as it sits on disk under this test run."""
     return (COMPONENT / module).read_text(encoding="utf-8")
 
 

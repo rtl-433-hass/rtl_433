@@ -93,7 +93,7 @@ def test_gain_pair_shares_the_gain_command_across_two_platforms():
 
 
 def _minimal_metadata(**extra):
-    """The three entity-description fields ``SdrSetting`` has no defaults for."""
+    """Return the three entity-description fields ``SdrSetting`` has no defaults for."""
     return {"name": "N", "object_suffix": "o", "platform": "number", **extra}
 
 
@@ -149,7 +149,9 @@ def test_adapt_passes_ha_metadata_through_untouched():
 
 
 def test_adapt_rejects_a_key_the_library_does_not_define():
-    """A typo'd key must fail loudly here rather than build a setting whose
-    protocol half is silently wrong."""
+    """A typo'd key must fail loudly here.
+
+    The alternative is a setting whose protocol half is silently wrong.
+    """
     with pytest.raises(KeyError):
         _adapt("not-a-real-command", **_minimal_metadata())

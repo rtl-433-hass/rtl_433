@@ -219,7 +219,7 @@ DEVICE_KEY = "Acurite-606TX-42"
 def _entry_with_device(
     receiver_entry_builder, record: dict[str, Any] | None = None, **kw
 ):
-    """A receiver whose devices map holds exactly ``DEVICE_KEY``."""
+    """Return a receiver whose devices map holds exactly ``DEVICE_KEY``."""
     return receiver_entry_builder(
         devices={
             DEVICE_KEY: record
@@ -457,7 +457,7 @@ MOTION_KEY = "GenericMotion-X1-7"
 
 
 def _motion_entry(receiver_entry_builder, **record):
-    """A receiver with one motion-bearing device, optionally carrying overrides."""
+    """Return a receiver with one motion device, which may carry overrides."""
     return receiver_entry_builder(
         devices={
             MOTION_KEY: {
@@ -1466,7 +1466,7 @@ async def _calibration_form(hass, entry, device_key, commodity):
 
 
 def _meter_entry(receiver_entry_builder):
-    """A receiver with one device carrying a consumption field."""
+    """Return a receiver with one device carrying a consumption field."""
     return receiver_entry_builder(
         devices={
             DEVICE_KEY: {

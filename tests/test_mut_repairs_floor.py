@@ -1238,7 +1238,6 @@ class TestAsyncTrackSampleRateInitialEval:
         self, hass: HomeAssistant, receiver_entry_builder
     ):
         """With flagged meta already set, issue is raised before any signal fires."""
-
         entry = receiver_entry_builder()
         entry.add_to_hass(hass)
         coordinator = Rtl433Coordinator(hass, entry, host="rtl433.local")

@@ -799,7 +799,7 @@ async def test_diagnostics_report_the_gate(hass, receiver_entry_builder):
 async def _bare_coordinator(
     hass, receiver_entry_builder, *, adopted_keys=None, **kwargs
 ):
-    """A coordinator that has never connected, for direct-call tests.
+    """Return a coordinator that has never connected, for direct-call tests.
 
     Async because the client is constructed inside the event loop. Nothing is
     started and no socket is opened: these tests drive single methods rather than
@@ -1023,7 +1023,7 @@ async def test_known_field_keys_is_empty_for_a_device_nobody_has_heard_of(
 
 
 async def _seen_at(hass, receiver_entry_builder, key, when, **kwargs):
-    """A coordinator that last heard ``key`` at ``when`` and nothing since."""
+    """Return a coordinator that last heard ``key`` at ``when`` and nothing since."""
     coord = await _bare_coordinator(hass, receiver_entry_builder, **kwargs)
     coord.last_seen[key] = when
     return coord

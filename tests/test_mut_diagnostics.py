@@ -287,7 +287,7 @@ async def test_diag_coordinator_absent_has_no_connection_block(
 async def test_diag_coordinator_absent_entry_block_has_entry_id(
     hass: HomeAssistant, receiver_entry_builder
 ) -> None:
-    """entry block must include key 'entry_id' with the entry's id value."""
+    """The entry block must include key 'entry_id' with the entry's id value."""
     entry = receiver_entry_builder(entry_id="specific-id-for-test")
     entry.add_to_hass(hass)
     diag = await async_get_config_entry_diagnostics(hass, entry)
@@ -299,7 +299,7 @@ async def test_diag_coordinator_absent_entry_block_has_entry_id(
 async def test_diag_coordinator_absent_entry_block_has_title(
     hass: HomeAssistant, receiver_entry_builder
 ) -> None:
-    """entry block must include key 'title' with the entry's title value."""
+    """The entry block must include key 'title' with the entry's title value."""
     entry = receiver_entry_builder(host="somehost.local")
     entry.add_to_hass(hass)
     diag = await async_get_config_entry_diagnostics(hass, entry)
@@ -310,7 +310,7 @@ async def test_diag_coordinator_absent_entry_block_has_title(
 async def test_diag_coordinator_absent_entry_block_has_options(
     hass: HomeAssistant, receiver_entry_builder
 ) -> None:
-    """entry block must include key 'options' with the entry's options dict."""
+    """The entry block must include key 'options' with the entry's options dict."""
     entry = receiver_entry_builder(options={"some_opt": 42})
     entry.add_to_hass(hass)
     diag = await async_get_config_entry_diagnostics(hass, entry)
@@ -462,7 +462,7 @@ async def test_diag_seen_field_keys_exact_name_sorted(
 async def test_diag_connection_secure_key_exact(
     hass: HomeAssistant, receiver_entry_builder
 ) -> None:
-    """connection block must use key 'secure', not 'XXsecureXX' or 'SECURE'.
+    """The connection block must use key 'secure', not 'XXsecureXX' or 'SECURE'.
 
     Kills mutmut_49, mutmut_50.
     """
@@ -480,7 +480,7 @@ async def test_diag_connection_secure_key_exact(
 async def test_diag_connection_port_present_and_not_redacted(
     hass: HomeAssistant, receiver_entry_builder
 ) -> None:
-    """connection block must include port (not redacted)."""
+    """The connection block must include port (not redacted)."""
     entry = receiver_entry_builder(port=9999)
     entry.add_to_hass(hass)
     coordinator = _FakeCoordinator()
@@ -494,7 +494,7 @@ async def test_diag_connection_port_present_and_not_redacted(
 async def test_diag_connection_path_present_and_not_redacted(
     hass: HomeAssistant, receiver_entry_builder
 ) -> None:
-    """connection block must include path (not redacted)."""
+    """The connection block must include path (not redacted)."""
     entry = receiver_entry_builder(path="/custom/ws")
     entry.add_to_hass(hass)
     coordinator = _FakeCoordinator()
@@ -629,7 +629,7 @@ async def test_diag_devices_fields_key_exact_and_sorted(
 async def test_diag_devices_fields_empty_when_not_present(
     hass: HomeAssistant, receiver_entry_builder
 ) -> None:
-    """fields defaults to [] (from empty set) when device has no device_fields entry.
+    """``fields`` defaults to [] (an empty set) when a device has no device_fields.
 
     Kills mutmut_76 (default=None instead of set()) and mutmut_78 (no default).
     """
@@ -752,7 +752,7 @@ async def test_diag_devices_last_seen_uses_device_key_not_none(
 async def test_diag_devices_available_uses_device_key_not_none(
     hass: HomeAssistant, receiver_entry_builder
 ) -> None:
-    """available lookup must use device_key, not None.
+    """The available lookup must use device_key, not None.
 
     mutmut_81 replaces get(device_key) with get(None). With that mutation,
     available would always be None even when device_key is present.

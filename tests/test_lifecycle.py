@@ -508,7 +508,7 @@ async def test_receiver_noise_sensors_track_autolevel_log_frames(
 
 
 def _auto_level_frame(noise: float) -> str:
-    """A ``-Y autolevel`` adjustment line for ``noise`` dB, as rtl_433 sends it."""
+    """Return the ``-Y autolevel`` adjustment line rtl_433 sends for ``noise`` dB."""
     return (
         '{"time": "2026-09-29 06:00:00", "src": "Auto Level", "lvl": 4, '
         f'"msg": "Estimated noise level is {noise:.1f} dB, '
@@ -631,7 +631,7 @@ async def test_noise_only_reports_do_not_re_weight_the_threshold(
 
 
 def _noise_report_frame(noise: float) -> str:
-    """A periodic ``-M noise`` report: a noise estimate and no threshold."""
+    """Return a periodic ``-M noise`` report: a noise estimate and no threshold."""
     return (
         '{"time": "2026-09-29 06:00:00", "src": "Auto Level", "lvl": 4, '
         f'"msg": "Current noise level {noise - 1:.1f} dB, '

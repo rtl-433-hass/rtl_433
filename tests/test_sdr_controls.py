@@ -84,7 +84,7 @@ def _queries(aioclient_mock) -> list[dict[str, str]]:
 
 
 def _setter_queries(aioclient_mock) -> list[dict[str, str]]:
-    """Recorded queries for setter commands only (drop the get_* read-backs)."""
+    """Return the queries recorded for setter commands, without the read-backs."""
     return [q for q in _queries(aioclient_mock) if not q["cmd"].startswith("get_")]
 
 
@@ -1322,7 +1322,7 @@ def _coordinator(hass, receiver_entry_builder, desired):
 
 
 async def test_gain_arg_is_the_db_value_when_auto_is_off(hass, receiver_entry_builder):
-    """dB feeds the value argument and auto feeds the flag, not the reverse."""
+    """The dB value feeds the value argument and auto the flag, not the reverse."""
     coordinator = _coordinator(
         hass, receiver_entry_builder, {KEY_GAIN_DB: 32.8, KEY_GAIN_AUTO: False}
     )

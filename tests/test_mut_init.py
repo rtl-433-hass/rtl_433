@@ -1973,7 +1973,6 @@ async def test_phantom_cleanup_during_setup(hass, receiver_entry_builder):
 
 async def test_motion_migration_during_setup(hass, receiver_entry_builder):
     """The motion entity migration runs automatically during setup."""
-
     device_key = "MySensor-1"
 
     receiver = receiver_entry_builder(

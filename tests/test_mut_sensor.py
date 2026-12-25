@@ -296,8 +296,10 @@ class TestGainHelper:
 
 
 class TestReceiverSensorsDescriptors:
-    """Assert every ReceiverSensorDesc's static fields exactly, killing name/suffix/
-    device_class/unit/state_class mutants."""
+    """Assert the static fields of every ``ReceiverSensorDesc`` exactly.
+
+    This kills the name, suffix, device_class, unit and state_class mutants.
+    """
 
     def _by_suffix(self, suffix):
         for d in RECEIVER_SENSORS:
@@ -1919,7 +1921,10 @@ def _pin_test_sensor(device_class: str = "temperature") -> Rtl433Sensor:
 
 
 def _registry_returning(options: dict | None) -> MagicMock:
-    """A mock entity registry whose entry carries ``options`` (None -> no entry)."""
+    """Return a mock entity registry whose entry carries ``options``.
+
+    With ``None``, the registry has no entry at all.
+    """
     registry = MagicMock()
     if options is None:
         registry.async_get.return_value = None

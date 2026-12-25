@@ -54,7 +54,7 @@ def _event(
     humidity: float | None = None,
     **identity: Any,
 ) -> NormalizedEvent:
-    """A normalized 606TX frame for ``key``."""
+    """Return a normalized 606TX frame for ``key``."""
     fields: dict[str, Any] = {"battery_ok": 1, "snr": 18.0}
     if temperature is not None:
         fields["temperature_C"] = temperature
@@ -77,7 +77,7 @@ def _pending(
     humidity: float | None = None,
     model: str = MODEL,
 ) -> PendingDevice:
-    """A candidate as the coordinator records it."""
+    """Return a candidate as the coordinator records it."""
     event = _event(key, temperature, humidity)
     first = first_seen or NOW - timedelta(minutes=5)
     return PendingDevice(

@@ -587,8 +587,7 @@ async def test_receiver_options_step_prefills_the_timeout_it_will_read_back(
 async def test_receiver_options_step_drops_default_timeout(
     hass, receiver_entry_builder
 ):
-    """Submitting the plain-default timeout does not persist it as an explicit receiver
-    default.
+    """Submitting the plain-default timeout does not persist it for the receiver.
 
     The availability-timeout field is pre-filled with ``DEFAULT_AVAILABILITY_TIMEOUT``,
     so a user who only toggles another setting and saves echoes that default back.
@@ -939,7 +938,7 @@ def _seen_models(hass, entry, models):
 async def test_replace_options_flow_rekeys_device(
     hass, receiver_entry_builder, no_socket
 ):
-    """init -> replace -> replace_target re-keys the device and keeps entity_ids.
+    """The ``init`` -> ``replace`` -> ``replace_target`` steps re-key the device.
 
     The end-to-end flow assertion: the survivor's ``entity_id`` is untouched (so
     recorder history follows), the devices map is re-keyed with the fields

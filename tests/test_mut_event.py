@@ -40,7 +40,7 @@ _SUFFIX = "secret_knock"
 
 
 def _descriptor(**overrides: Any) -> FieldDescriptor:
-    """A doorbell ``secret_knock`` event descriptor, with fields overridable."""
+    """Return a doorbell ``secret_knock`` event descriptor, with fields overridable."""
     return FieldDescriptor(
         **{
             "field_key": _FIELD_KEY,
@@ -54,7 +54,7 @@ def _descriptor(**overrides: Any) -> FieldDescriptor:
 
 
 def _persisted(event_types: list[str]) -> dict[str, Any]:
-    """The receiver entry ``devices`` map as a restart leaves it for this device."""
+    """Return the ``devices`` map of the receiver entry, as a restart leaves it."""
     return {
         _DEVICE_KEY: {
             "model": _MODEL,
@@ -328,14 +328,14 @@ async def test_persisted_types_for_another_device_are_not_borrowed(build_event):
 
 
 def _platform_for(hass, entity: Rtl433Event) -> MockEntityPlatform:
-    """An ``event`` platform bound to the entity's own receiver entry."""
+    """Return an ``event`` platform bound to the entity's own receiver entry."""
     platform = MockEntityPlatform(hass, domain="event", platform_name=DOMAIN)
     platform.config_entry = entity._coordinator.entry
     return platform
 
 
 def _press(**overrides: Any) -> NormalizedEvent:
-    """A live press of the doorbell, with its classification overridable."""
+    """Return a live press of the doorbell, with its classification overridable."""
     return NormalizedEvent(
         device_key=_DEVICE_KEY, model=_MODEL, fields={_FIELD_KEY: 1}, **overrides
     )

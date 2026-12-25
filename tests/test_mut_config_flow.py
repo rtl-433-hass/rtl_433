@@ -2347,7 +2347,7 @@ async def test_pr34_motion_bearing_model_scoped_via_entry_cache(
 async def test_pr34_motion_bearing_uses_entry_registry_arg(
     hass, receiver_entry_builder
 ):
-    """lookup must receive the entry-cached registry (3rd positional arg).
+    """``lookup`` must receive the entry-cached registry (3rd positional arg).
 
     The field ``pr34_custom_motion`` exists ONLY in this receiver's cached registry,
     never in the shipped library. Kills __mutmut_12 (``registry = None``),

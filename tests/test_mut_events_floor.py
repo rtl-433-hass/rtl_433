@@ -69,7 +69,7 @@ def _event(
     fields=None,
     is_replay: bool = False,
 ) -> NormalizedEvent:
-    """A live, post-connection frame unless the caller says otherwise."""
+    """Return a live, post-connection frame unless the caller says otherwise."""
     return NormalizedEvent(
         device_key=key,
         model=model,

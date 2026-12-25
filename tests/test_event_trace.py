@@ -61,7 +61,7 @@ async def event_entity(hass, receiver_entry_builder) -> Rtl433Event:
 
 
 def _live(value: int = 1) -> NormalizedEvent:
-    """A fresh (non-replay) event carrier for the doorbell field."""
+    """Return a fresh (non-replay) event carrier for the doorbell field."""
     return NormalizedEvent(
         device_key=_DEVICE_KEY,
         model="Honeywell-Doorbell",
@@ -71,7 +71,7 @@ def _live(value: int = 1) -> NormalizedEvent:
 
 
 def _repaint(value: int = 1) -> NormalizedEvent:
-    """A watchdog availability re-paint carrier (cached frame, ``is_repaint``)."""
+    """Return a watchdog availability re-paint: a cached frame with ``is_repaint``."""
     return NormalizedEvent(
         device_key=_DEVICE_KEY,
         model="Honeywell-Doorbell",

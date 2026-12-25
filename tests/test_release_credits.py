@@ -50,7 +50,7 @@ rc = _load_credits_module()
 
 
 def _sha(seed: str) -> str:
-    """A plausible 40-char commit SHA built from a short seed."""
+    """Return a plausible 40-char commit SHA built from a short seed."""
     return (seed * 40)[:40]
 
 
@@ -60,7 +60,7 @@ def _entry(sha: str, subject: str = "some change") -> str:
 
 
 def _body(*shas: str) -> str:
-    """A release PR body shaped like release-please's, linking ``shas``."""
+    """Return a release PR body shaped like release-please's, linking ``shas``."""
     entries = "\n".join(_entry(sha) for sha in shas)
     return (
         ":robot: I have created a release *beep* *boop*\n---\n\n\n"

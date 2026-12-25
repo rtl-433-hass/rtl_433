@@ -1719,7 +1719,7 @@ async def test_teardown_clears_field_listeners(hass, receiver_entry_builder):
 
 
 def _remove_device_not_in_coordinator(coordinator) -> bool:
-    """True if the coordinator has no registered device removers (entry unloaded)."""
+    """Check whether the coordinator has no device removers, as after an unload."""
     # After unload, _teardown() removes _remove_device from device_removers
     return len(coordinator.device_removers) == 0
 

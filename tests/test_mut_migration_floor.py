@@ -248,8 +248,10 @@ class TestCleanupPhantomUnknownDevice:
     async def test_no_update_when_no_phantom_in_map_but_registry_device_present(
         self, hass, receiver_entry_builder
     ):
-        """When devices map has no phantom key, no devices-map write occurs even
-        if a phantom registry device exists."""
+        """A devices map with no phantom key is not written.
+
+        That holds even if a phantom registry device exists.
+        """
         receiver = receiver_entry_builder(
             devices={"real": {CONF_MODEL: "Foo", DEVICE_FIELDS: []}}
         )
@@ -989,7 +991,6 @@ class TestEnableLastSeenForEventDrivenDevices:
         self, hass, receiver_entry_builder
     ):
         """A sensor disabled by INTEGRATION is re-enabled for event-driven devices."""
-
         # We need a device whose fields intersect event_driven_field_keys.
         # "motion" is event-driven (has a clear_delay).
         device_key = "PIR-1"
@@ -2527,7 +2528,7 @@ class TestKillSurvivingMutants:
     async def test_doorbell_continue_not_break_with_multiple_devices(
         self, hass, receiver_entry_builder
     ):
-        """continue in no-change path processes ALL devices, not just the first.
+        """``continue`` in the no-change path processes ALL devices, not just the first.
 
         Kills mutmut_27 (break instead of continue in the new == old path).
         Also kills mutmut_17 (break instead of continue in the non-doorbell path).
@@ -2571,7 +2572,7 @@ class TestKillSurvivingMutants:
     async def test_doorbell_changed_initially_false_no_write_without_doorbell(
         self, hass, receiver_entry_builder
     ):
-        """changed starts as False; with no doorbell devices, no write happens.
+        """``changed`` starts as False; with no doorbell devices, no write happens.
 
         Kills mutmut_7 (changed=None) and mutmut_8 (changed=True).
         When changed starts True, a write always happens regardless.
@@ -2637,7 +2638,7 @@ class TestKillSurvivingMutants:
     async def test_enable_last_seen_devices_default_is_empty_dict_not_none(
         self, hass, receiver_entry_builder
     ):
-        """devices = entry.data.get(CONF_DEVICES, {}) uses {} not None as default.
+        """``devices = entry.data.get(CONF_DEVICES, {})`` uses {} not None as default.
 
         When CONF_DEVICES is absent, {} is falsy and we return early.
         If the default were None, it's also falsy — BUT if there IS a device key with
@@ -3059,7 +3060,7 @@ class TestKillSurvivingMutants:
         assert device_key in receiver.data.get(CONF_DEVICES, {})
 
     async def test_migrate_receiver_model_default_is_empty_string(self, hass):
-        """model default is empty string '', not None or other value.
+        """``model`` default is empty string '', not None or other value.
 
         Kills mutmut_16 (None), mutmut_18 (no default), mutmut_19 ("XXXX").
         """
@@ -3102,7 +3103,7 @@ class TestKillSurvivingMutants:
         assert devices[device_key][CONF_MODEL] is not None
 
     async def test_migrate_receiver_fields_default_is_empty_list(self, hass):
-        """fields default is empty list [], not None.
+        """``fields`` default is empty list [], not None.
 
         Kills mutmut_23 (None as default), mutmut_25 (no default).
         sorted(None) would raise TypeError; sorted([]) returns [].
@@ -3972,7 +3973,7 @@ class TestKillSurvivingMutants:
     async def test_motion_devices_map_changed_initially_false_no_write_without_motion(
         self, hass, receiver_entry_builder
     ):
-        """changed starts as False; no motion device_event_types → no write.
+        """``changed`` starts as False; no motion device_event_types → no write.
 
         Kills mutmut_35 (changed=None in the devices-map loop).
         None is falsy like False, BUT if changed starts as None and then the

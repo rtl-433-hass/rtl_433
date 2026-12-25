@@ -162,7 +162,7 @@ def _sensor(
 
 
 def _holding(hass, value: Any, value_time: datetime | None = _T0, **kw) -> Rtl433Sensor:
-    """A sensor already showing ``value``, read from a frame sent at ``value_time``."""
+    """Return a sensor showing ``value``, read from a frame sent at ``value_time``."""
     sensor = _sensor(hass, **kw)
     sensor._attr_native_value = value
     sensor._value_time = value_time
@@ -649,7 +649,7 @@ def test_last_seen_ignores_replay_repaint_updates_on_live():
 
 
 def _restored_periodic(hass, value: float, value_time: datetime) -> Rtl433Sensor:
-    """A periodic sensor holding a restored sample, receiver already up."""
+    """Return a periodic sensor holding a restored sample, receiver already up."""
     coord = _coord(last_seen={_DEVICE_KEY: dt_util.utcnow()})
     sensor = Rtl433Sensor(coord, "receiver-entry", _DEVICE_KEY, _MODEL, _temp_desc())
     sensor.entity_id = "sensor.outdoor_temperature"

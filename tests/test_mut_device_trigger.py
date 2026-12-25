@@ -327,7 +327,9 @@ class TestEventTypesForEntryPersisted:
     async def test_unique_id_none_falls_through_to_capability(
         self, hass, receiver_entry_builder
     ):
-        """mutmut_2: unique_id -> None causes _device_field_from_unique_id(None) -> (None,None).
+        """An entity with no unique_id falls back to the live event types.
+
+        mutmut_2: unique_id -> None causes _device_field_from_unique_id(None) -> (None,None).
         That makes device_key is None, so we skip persisted path -> fallback.
         With no state entity, returns [].
         We need receiver set up but an entry with no unique_id to simulate that.
@@ -1220,7 +1222,6 @@ class TestAsyncValidateTriggerConfig:
         TRIGGER_SCHEMA(None) raises voluptuous.MultipleInvalid (not a dict).
         The real function must return without raising.
         """
-
         valid_config = {
             CONF_PLATFORM: "device",
             CONF_DOMAIN: DOMAIN,
