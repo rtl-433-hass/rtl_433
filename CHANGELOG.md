@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.23.2](https://github.com/rtl-433-hass/rtl_433/compare/v0.23.1...v0.23.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* do not republish stale restored sensor values after restart ([#370](https://github.com/rtl-433-hass/rtl_433/issues/370)) ([85accd5](https://github.com/rtl-433-hass/rtl_433/commit/85accd57aa55763997956e05460092b662c6909a))
+* do not stop a hopping radio when Home Assistant connects ([#408](https://github.com/rtl-433-hass/rtl_433/issues/408)) ([31864cb](https://github.com/rtl-433-hass/rtl_433/commit/31864cb8fdf4ed59e554c3c8794bc4ffe6663579))
+* honour event_driven in model-scoped mappings ([#402](https://github.com/rtl-433-hass/rtl_433/issues/402)) ([971ea03](https://github.com/rtl-433-hass/rtl_433/commit/971ea03a27975559e6841ac65c99bd5cc865b4f3))
+
 ## [0.23.1](https://github.com/rtl-433-hass/rtl_433/compare/v0.23.0...v0.23.1) (2026-12-22)
 
 
