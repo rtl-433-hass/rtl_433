@@ -101,6 +101,10 @@ integration separate two transmissions from the same device inside one second.
 Use **Reconfigure** to point an existing receiver at the same server's new address:
 host, port, path, or secure mode. Devices and their history are preserved.
 
+If you delete the server from its location, the devices you added stay but become
+unavailable, and the location shows an error. Choose **Reconfigure** to connect it to a
+server again. To remove the devices too, delete the location itself.
+
 Use **Configure** to open the rtl_433 page. It is where devices are added and
 ignored — see [Adding Devices to Home Assistant](device-discovery.md) — and it
 includes three settings pages:

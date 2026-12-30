@@ -30,6 +30,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import issue_registry as ir
 
+from .conftest import build_receiver_subentry
+
 VALIDATE = "custom_components.rtl_433.coordinator.Rtl433Coordinator.validate_connection"
 
 
@@ -504,9 +506,8 @@ class TestReceiverRadioReplaceFlowNewUid:
 
         Kills mutmut_81 and mutmut_82.
         """
-        entry = receiver_entry_builder()
+        entry = receiver_entry_builder(unique_id="radio-existing")
         entry.add_to_hass(hass)
-        hass.config_entries.async_update_entry(entry, unique_id="radio-existing")
 
         flow = repairs.ReceiverRadioReplaceRepairFlow(entry)
         flow.hass = hass
@@ -546,9 +547,8 @@ class TestReceiverRadioReplaceFlowNewUid:
 
         Kills mutmut_80 which changes the empty-string fallback for the strip() result.
         """
-        entry = receiver_entry_builder()
+        entry = receiver_entry_builder(unique_id="radio-kept")
         entry.add_to_hass(hass)
-        hass.config_entries.async_update_entry(entry, unique_id="radio-kept")
 
         flow = repairs.ReceiverRadioReplaceRepairFlow(entry)
         flow.hass = hass
@@ -585,9 +585,8 @@ class TestReceiverRadioReplaceFlowNewUid:
         self, hass: HomeAssistant, receiver_entry_builder
     ):
         """A provided radio id should be used as-is (stripped)."""
-        entry = receiver_entry_builder()
+        entry = receiver_entry_builder(unique_id="radio-old")
         entry.add_to_hass(hass)
-        hass.config_entries.async_update_entry(entry, unique_id="radio-old")
 
         flow = repairs.ReceiverRadioReplaceRepairFlow(entry)
         flow.hass = hass
@@ -1446,9 +1445,8 @@ class TestReceiverRadioReplaceFlowSchemaDefaults:
         Kills mutmut_6 (default=None), mutmut_8 (no default), mutmut_9
         (or -> and), mutmut_10 (or 'XXXX').
         """
-        entry = receiver_entry_builder()
+        entry = receiver_entry_builder(unique_id="my-radio-id")
         entry.add_to_hass(hass)
-        hass.config_entries.async_update_entry(entry, unique_id="my-radio-id")
 
         flow = repairs.ReceiverRadioReplaceRepairFlow(entry)
         flow.hass = hass
@@ -1486,12 +1484,16 @@ class TestReceiverRadioReplaceFlowSchemaDefaults:
         entry = MockConfigEntry(
             domain="rtl_433",
             title="rtl_433 (rtl433.local)",
-            data={
-                CONF_HOST: "rtl433.local",
-                CONF_PORT: DEFAULT_PORT,
-                CONF_PATH: DEFAULT_PATH,
-            },
-            unique_id=None,
+            version=3,
+            subentries_data=[
+                build_receiver_subentry(
+                    {
+                        CONF_HOST: "rtl433.local",
+                        CONF_PORT: DEFAULT_PORT,
+                        CONF_PATH: DEFAULT_PATH,
+                    }
+                )
+            ],
         )
         entry.add_to_hass(hass)
 
@@ -1549,8 +1551,12 @@ class TestReceiverRadioReplaceFlowSchemaFallbacks:
         entry = MockConfigEntry(
             domain="rtl_433",
             title="rtl_433 (unknown)",
-            data={CONF_PORT: DEFAULT_PORT, CONF_PATH: DEFAULT_PATH},
-            unique_id=None,
+            version=3,
+            subentries_data=[
+                build_receiver_subentry(
+                    {CONF_PORT: DEFAULT_PORT, CONF_PATH: DEFAULT_PATH}
+                )
+            ],
         )
         entry.add_to_hass(hass)
 
@@ -1590,8 +1596,12 @@ class TestReceiverRadioReplaceFlowSchemaFallbacks:
         entry = MockConfigEntry(
             domain="rtl_433",
             title="rtl_433 (unknown)",
-            data={CONF_HOST: "rtl433.local", CONF_PATH: DEFAULT_PATH},
-            unique_id=None,
+            version=3,
+            subentries_data=[
+                build_receiver_subentry(
+                    {CONF_HOST: "rtl433.local", CONF_PATH: DEFAULT_PATH}
+                )
+            ],
         )
         entry.add_to_hass(hass)
 
@@ -1628,8 +1638,12 @@ class TestReceiverRadioReplaceFlowSchemaFallbacks:
         entry = MockConfigEntry(
             domain="rtl_433",
             title="rtl_433 (unknown)",
-            data={CONF_HOST: "rtl433.local", CONF_PORT: DEFAULT_PORT},
-            unique_id=None,
+            version=3,
+            subentries_data=[
+                build_receiver_subentry(
+                    {CONF_HOST: "rtl433.local", CONF_PORT: DEFAULT_PORT}
+                )
+            ],
         )
         entry.add_to_hass(hass)
 
@@ -1667,12 +1681,16 @@ class TestReceiverRadioReplaceFlowSchemaFallbacks:
         entry = MockConfigEntry(
             domain="rtl_433",
             title="rtl_433 (unknown)",
-            data={
-                CONF_HOST: "rtl433.local",
-                CONF_PORT: DEFAULT_PORT,
-                CONF_PATH: DEFAULT_PATH,
-            },
-            unique_id=None,
+            version=3,
+            subentries_data=[
+                build_receiver_subentry(
+                    {
+                        CONF_HOST: "rtl433.local",
+                        CONF_PORT: DEFAULT_PORT,
+                        CONF_PATH: DEFAULT_PATH,
+                    }
+                )
+            ],
         )
         entry.add_to_hass(hass)
 
@@ -1719,12 +1737,16 @@ class TestReceiverRadioReplaceFlowNewUidNoneUniqueId:
         entry = MockConfigEntry(
             domain="rtl_433",
             title="rtl_433 (rtl433.local)",
-            data={
-                CONF_HOST: "rtl433.local",
-                CONF_PORT: DEFAULT_PORT,
-                CONF_PATH: DEFAULT_PATH,
-            },
-            unique_id=None,
+            version=3,
+            subentries_data=[
+                build_receiver_subentry(
+                    {
+                        CONF_HOST: "rtl433.local",
+                        CONF_PORT: DEFAULT_PORT,
+                        CONF_PATH: DEFAULT_PATH,
+                    }
+                )
+            ],
         )
         entry.add_to_hass(hass)
 

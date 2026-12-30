@@ -28,8 +28,12 @@ from custom_components.rtl_433.const import (
     DEFAULT_PATH,
     DEFAULT_PORT,
     DOMAIN,
+    SUBENTRY_TYPE_RECEIVER,
+    receiver_identity,
 )
 from custom_components.rtl_433.coordinator import Rtl433Coordinator
+from custom_components.rtl_433.receiver_settings import receiver_subentry
+from homeassistant.config_entries import ConfigSubentryData
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -64,6 +68,18 @@ def events():
     return load_events
 
 
+def build_receiver_subentry(
+    data: dict[str, Any], *, unique_id: str | None = None, title: str = "rtl_433"
+) -> ConfigSubentryData:
+    """Build the stored form of a receiver, for ``MockConfigEntry``."""
+    return ConfigSubentryData(
+        subentry_type=SUBENTRY_TYPE_RECEIVER,
+        title=title,
+        unique_id=unique_id,
+        data=data,
+    )
+
+
 def build_receiver_entry(
     *,
     host: str = "rtl433.local",
@@ -75,25 +91,31 @@ def build_receiver_entry(
     ignored_devices: list[str] | None = None,
     options: dict[str, Any] | None = None,
     entry_id: str | None = None,
-    version: int = 2,
+    data: dict[str, Any] | None = None,
+    unique_id: str | None = None,
 ) -> MockConfigEntry:
-    """Build a receiver ``MockConfigEntry`` with sensible defaults for tests.
+    """Build a location ``MockConfigEntry`` with one receiver, for tests.
+
+    The connection keys and ``unique_id`` go on the receiver subentry, whose id is
+    :func:`receiver_id`. ``data`` adds to the subentry's data, and ``unique_id``
+    defaults to that of a server added by hand.
 
     ``devices`` (when given) is placed at ``data["devices"]`` — the single source
     of truth for nested-device state, keyed by ``device_key`` with each value
     carrying ``model`` / ``fields`` / optional ``timeout_override``.
     ``ignored_devices`` (when given) is placed at ``data["ignored_devices"]`` --
     the persistent receiver ignore list the coordinator seeds ``ignored`` from, so a
-    test can start with devices already hidden from the approval step. The entry
-    defaults to ``version=2`` so normal lifecycle setup does not trigger the
-    1 -> 2 migration; the migration test builds its v1 entries directly.
+    test can start with devices already hidden from the approval step. The
+    migration tests build their older entries directly.
     """
-    data: dict[str, Any] = {
+    receiver_data: dict[str, Any] = {
         CONF_HOST: host,
         CONF_PORT: port,
         CONF_PATH: path,
         "secure": secure,
+        **(data or {}),
     }
+    data = {}
     if availability_timeout is not None:
         data[CONF_AVAILABILITY_TIMEOUT] = availability_timeout
     if devices is not None:
@@ -106,12 +128,41 @@ def build_receiver_entry(
         "title": f"rtl_433 ({host})",
         "data": data,
         "options": options or {},
-        "unique_id": f"hub:{host}:{port}",
-        "version": version,
+        "unique_id": None,
+        "version": 3,
+        "minor_version": 1,
+        "subentries_data": [
+            build_receiver_subentry(
+                receiver_data,
+                unique_id=unique_id or f"hub:{host}:{port}",
+                title=f"rtl_433 ({host})",
+            )
+        ],
     }
     if entry_id is not None:
         kwargs["entry_id"] = entry_id
     return MockConfigEntry(**kwargs)
+
+
+def receiver_id(entry: Any) -> str:
+    """Return the subentry id of a location's receiver."""
+    return receiver_subentry(entry).subentry_id
+
+
+def link_unique_id(entry: Any, device_key: str, object_suffix: str) -> str:
+    """Return the unique_id of an ``rssi`` / ``snr`` / ``last_seen`` entity."""
+    return f"{entry.entry_id}:{device_key}:{receiver_id(entry)}:{object_suffix}"
+
+
+def receiver_scope(entry: Any) -> str:
+    """Return the prefix of the unique_ids on a location's receiver device."""
+    return receiver_identity(entry.entry_id, receiver_id(entry))
+
+
+def build_coordinator(hass: Any, entry: Any, **kwargs: Any) -> Rtl433Coordinator:
+    """Build the coordinator of a location's receiver."""
+    kwargs.setdefault("host", "rtl433.local")
+    return Rtl433Coordinator(hass, entry, **kwargs)
 
 
 @pytest.fixture

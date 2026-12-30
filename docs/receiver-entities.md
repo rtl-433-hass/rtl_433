@@ -1,7 +1,8 @@
 # Receiver Entities
 
 Each receiver exposes diagnostic entities on the receiver device so you can observe the
-rtl_433 server itself.
+rtl_433 server itself. The receiver device is separate from the **rtl_433 location**
+device, which your sensors are connected through.
 
 ## Connectivity
 

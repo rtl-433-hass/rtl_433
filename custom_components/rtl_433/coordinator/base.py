@@ -81,12 +81,14 @@ from ..const import (
     LOGGER,
     NOISE_PUBLISH_INTERVAL,
     SDR_STORE_VERSION,
+    receiver_identity,
     sdr_store_key,
     signal_device_update,
     signal_pending_update,
     signal_receiver_noise,
     signal_receiver_update,
 )
+from ..receiver_settings import receiver_subentry
 from ._events import PendingDevice, _EventProcessingMixin
 from ._sdr import _SdrSettingsMixin, _SdrStore
 from ._watchdog import _WATCHDOG_INTERVAL, _AvailabilityMixin
@@ -219,7 +221,7 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         ``stats``: ``dict[str, Any]`` latest server-stats payload (client-sourced).
 
     Managed-SDR desired state (restart-surviving, persisted to a ``Store`` keyed
-    by ``sdr_store_key(entry_id)``):
+    by ``sdr_store_key(receiver_id)``):
         ``_desired``: ``dict[str, Any]`` desired value per managed registry key
             (gain is two keys: ``gain`` dB float + ``gain_auto`` bool).
         ``_managed``: ``set[str]`` registry keys Home Assistant is managing.
@@ -357,6 +359,14 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # neighbour's sensor names itself again the moment it transmits.
         self.ignored_models: dict[str, str] = {}
 
+        # The location's receiver, which is the server this coordinator dials.
+        # Its id is part of the identity of every entity that describes the
+        # receiver and not a sensor.
+        self.receiver_id: str = receiver_subentry(entry).subentry_id
+        self.receiver_identity: str = receiver_identity(
+            entry.entry_id, self.receiver_id
+        )
+
         # --- Runtime state, all scoped to this config entry ------------------
         # Every map below describes *adopted* devices only, so the availability
         # watchdog, diagnostics, and the entity platforms keep operating on
@@ -440,7 +450,7 @@ class Rtl433Coordinator(_SdrSettingsMixin, _EventProcessingMixin, _AvailabilityM
         # knowing if the server hops, so that a frequency may have been left out.
         self._sdr_incomplete: bool = False
         self._store: _SdrStore = _SdrStore(
-            hass, SDR_STORE_VERSION, sdr_store_key(entry.entry_id)
+            hass, SDR_STORE_VERSION, sdr_store_key(self.receiver_id)
         )
 
         # --- The transport client (owns the WS/HTTP transport) ---------------

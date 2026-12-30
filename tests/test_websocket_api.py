@@ -81,6 +81,8 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from .conftest import receiver_id
+
 # The three devices the receiver hears in the fixture below, spelled out as the
 # normalizer derives them from ``model`` + ``id`` so the assertions read the way
 # the panel's table does.
@@ -1202,7 +1204,10 @@ def _adopted_snapshot(hass, entry, device_key) -> dict[str, Any]:
         "entities": {
             (
                 registry_entry.domain,
-                registry_entry.unique_id.removeprefix(prefix),
+                # A link field's unique_id also names the receiver.
+                registry_entry.unique_id.removeprefix(prefix).replace(
+                    f":{receiver_id(entry)}:", ":<receiver>:"
+                ),
                 registry_entry.original_name,
                 registry_entry.original_device_class,
                 registry_entry.unit_of_measurement,

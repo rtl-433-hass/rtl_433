@@ -35,14 +35,18 @@
           "host": "Host",
           "port": "Port",
           "path": "WebSocket path",
-          "secure": "Secure (use wss://)"
+          "secure": "Secure (use wss://)",
+          "manage_settings": "Manage rtl_433 settings from Home Assistant",
+          "initial_frequency": "Initial frequency (MHz)"
         },
         "data_description": {
           "radio_id": "The replacement radio's stable ID, shown in the add-on log/status as its unique_id. Leave unchanged to only edit the connection below.",
           "host": "Hostname or IP address of the rtl_433 server.",
           "port": "TCP port of the rtl_433 HTTP server (default 8433).",
           "path": "WebSocket endpoint path on the server (default /ws).",
-          "secure": "Connect over wss:// instead of ws:// (for a TLS reverse proxy)."
+          "secure": "Connect over wss:// instead of ws:// (for a TLS reverse proxy).",
+          "manage_settings": "When on, Home Assistant adopts this server's current SDR settings and re-applies them on every reconnect, and adds controls for frequency, gain, and more. Turn off to leave the server's own configuration untouched.",
+          "initial_frequency": "Set the radio's center frequency in MHz at setup. Defaults to 433.92, the band most rtl_433 sensors use. Clear the field to keep the server's current frequency instead. Not used if the server hops between frequencies. Only applies when \"Manage rtl_433 settings from Home Assistant\" is on."
         }
       },
       "hassio_replace": {
@@ -71,6 +75,7 @@
     "abort": {
       "already_configured": "This rtl_433 server is already configured.",
       "reconfigure_successful": "Connection settings updated.",
+      "not_converted": "This server has not been updated to the new storage format yet. Enable it and let it start once, then try again.",
       "rebind_successful": "Radio replaced. Your devices and history are preserved.",
       "invalid_discovery_info": "The discovery message was missing required information."
     },

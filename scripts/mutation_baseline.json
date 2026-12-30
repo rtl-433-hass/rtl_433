@@ -1,9 +1,9 @@
 {
   "files": {
     "custom_components/rtl_433/__init__.py": {
-      "killed": 255,
-      "score": 0.836066,
-      "total": 305
+      "killed": 368,
+      "score": 0.915423,
+      "total": 402
     },
     "custom_components/rtl_433/adoption.py": {
       "killed": 49,
@@ -11,9 +11,9 @@
       "total": 57
     },
     "custom_components/rtl_433/binary_sensor.py": {
-      "killed": 92,
-      "score": 0.978723,
-      "total": 94
+      "killed": 94,
+      "score": 0.979167,
+      "total": 96
     },
     "custom_components/rtl_433/calibration.py": {
       "killed": 65,
@@ -21,14 +21,14 @@
       "total": 67
     },
     "custom_components/rtl_433/config_flow.py": {
-      "killed": 408,
-      "score": 0.937931,
-      "total": 435
+      "killed": 614,
+      "score": 0.957878,
+      "total": 641
     },
     "custom_components/rtl_433/const.py": {
-      "killed": 12,
+      "killed": 16,
       "score": 1.0,
-      "total": 12
+      "total": 16
     },
     "custom_components/rtl_433/coordinator/_events.py": {
       "killed": 149,
@@ -46,9 +46,9 @@
       "total": 118
     },
     "custom_components/rtl_433/coordinator/base.py": {
-      "killed": 240,
+      "killed": 369,
       "score": 1.0,
-      "total": 240
+      "total": 369
     },
     "custom_components/rtl_433/device_replace.py": {
       "killed": 96,
@@ -61,14 +61,14 @@
       "total": 97
     },
     "custom_components/rtl_433/diagnostics.py": {
-      "killed": 131,
+      "killed": 151,
       "score": 1.0,
-      "total": 131
+      "total": 151
     },
     "custom_components/rtl_433/entity.py": {
-      "killed": 332,
-      "score": 0.880637,
-      "total": 377
+      "killed": 449,
+      "score": 0.912602,
+      "total": 492
     },
     "custom_components/rtl_433/event.py": {
       "killed": 82,
@@ -86,9 +86,9 @@
       "total": 37
     },
     "custom_components/rtl_433/migration.py": {
-      "killed": 370,
-      "score": 0.904645,
-      "total": 409
+      "killed": 740,
+      "score": 0.927318,
+      "total": 798
     },
     "custom_components/rtl_433/number.py": {
       "killed": 26,
@@ -106,9 +106,9 @@
       "total": 50
     },
     "custom_components/rtl_433/repairs.py": {
-      "killed": 263,
+      "killed": 288,
       "score": 1.0,
-      "total": 263
+      "total": 288
     },
     "custom_components/rtl_433/sdr_settings.py": {
       "killed": 16,
@@ -121,9 +121,9 @@
       "total": 24
     },
     "custom_components/rtl_433/sensor.py": {
-      "killed": 107,
-      "score": 0.938596,
-      "total": 114
+      "killed": 203,
+      "score": 0.957547,
+      "total": 212
     },
     "custom_components/rtl_433/settings.py": {
       "killed": 200,
@@ -151,27 +151,33 @@
         "total": 40
       },
       "custom_components.rtl_433.x__async_update_listener": {
-        "killed": 29,
-        "score": 0.852941,
-        "survived": 5,
-        "total": 34
+        "killed": 36,
+        "score": 0.923077,
+        "survived": 3,
+        "total": 39
       },
       "custom_components.rtl_433.x_async_remove_config_entry_device": {
-        "killed": 30,
-        "score": 0.789474,
-        "survived": 8,
-        "total": 38
+        "killed": 43,
+        "score": 0.934783,
+        "survived": 3,
+        "total": 46
+      },
+      "custom_components.rtl_433.x_async_remove_entry": {
+        "killed": 11,
+        "score": 1.0,
+        "survived": 0,
+        "total": 11
       },
       "custom_components.rtl_433.x_async_setup_entry": {
-        "killed": 145,
-        "score": 0.90625,
-        "survived": 15,
-        "total": 160
+        "killed": 217,
+        "score": 0.93133,
+        "survived": 16,
+        "total": 233
       },
       "custom_components.rtl_433.x_async_unload_entry": {
-        "killed": 20,
-        "score": 0.606061,
-        "survived": 13,
+        "killed": 30,
+        "score": 0.909091,
+        "survived": 3,
         "total": 33
       }
     },
@@ -197,16 +203,22 @@
     },
     "custom_components/rtl_433/binary_sensor.py": {
       "custom_components.rtl_433.binary_sensor.x_async_setup_entry": {
-        "killed": 16,
+        "killed": 19,
         "score": 1.0,
         "survived": 0,
-        "total": 16
+        "total": 19
       },
       "custom_components.rtl_433.binary_sensor.x\u01c1Rtl433BinarySensor\u01c1__init__": {
         "killed": 18,
         "score": 0.947368,
         "survived": 1,
         "total": 19
+      },
+      "custom_components.rtl_433.binary_sensor.x\u01c1Rtl433BinarySensor\u01c1_accepts_replay": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
       },
       "custom_components.rtl_433.binary_sensor.x\u01c1Rtl433BinarySensor\u01c1_apply_value": {
         "killed": 11,
@@ -215,10 +227,16 @@
         "total": 11
       },
       "custom_components.rtl_433.binary_sensor.x\u01c1Rtl433BinarySensor\u01c1_async_restore_state": {
-        "killed": 23,
+        "killed": 6,
         "score": 1.0,
         "survived": 0,
-        "total": 23
+        "total": 6
+      },
+      "custom_components.rtl_433.binary_sensor.x\u01c1Rtl433BinarySensor\u01c1_async_restored_is_on": {
+        "killed": 21,
+        "score": 1.0,
+        "survived": 0,
+        "total": 21
       },
       "custom_components.rtl_433.binary_sensor.x\u01c1Rtl433BinarySensor\u01c1_cancel_clear": {
         "killed": 1,
@@ -272,11 +290,71 @@
       }
     },
     "custom_components/rtl_433/config_flow.py": {
+      "custom_components.rtl_433.config_flow.x__all_receivers": {
+        "killed": 2,
+        "score": 1.0,
+        "survived": 0,
+        "total": 2
+      },
+      "custom_components.rtl_433.config_flow.x__deleted_receiver_id": {
+        "killed": 16,
+        "score": 1.0,
+        "survived": 0,
+        "total": 16
+      },
+      "custom_components.rtl_433.config_flow.x__is_unconverted": {
+        "killed": 7,
+        "score": 0.7,
+        "survived": 3,
+        "total": 10
+      },
+      "custom_components.rtl_433.config_flow.x__location_by_host_port": {
+        "killed": 6,
+        "score": 1.0,
+        "survived": 0,
+        "total": 6
+      },
+      "custom_components.rtl_433.config_flow.x__location_by_unique_id": {
+        "killed": 4,
+        "score": 1.0,
+        "survived": 0,
+        "total": 4
+      },
+      "custom_components.rtl_433.config_flow.x__receiver_data": {
+        "killed": 5,
+        "score": 1.0,
+        "survived": 0,
+        "total": 5
+      },
+      "custom_components.rtl_433.config_flow.x__update_receiver": {
+        "killed": 18,
+        "score": 0.9,
+        "survived": 2,
+        "total": 20
+      },
       "custom_components.rtl_433.config_flow.x_async_rebind_receiver": {
-        "killed": 22,
-        "score": 0.956522,
+        "killed": 24,
+        "score": 1.0,
+        "survived": 0,
+        "total": 24
+      },
+      "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1_async_new_server": {
+        "killed": 66,
+        "score": 0.985075,
         "survived": 1,
-        "total": 23
+        "total": 67
+      },
+      "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1_async_reconnect_location": {
+        "killed": 54,
+        "score": 0.964286,
+        "survived": 2,
+        "total": 56
+      },
+      "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1_create_location": {
+        "killed": 14,
+        "score": 1.0,
+        "survived": 0,
+        "total": 14
       },
       "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1_find_entry_by_host_port": {
         "killed": 5,
@@ -285,40 +363,40 @@
         "total": 5
       },
       "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1_reconfigure_schema": {
-        "killed": 40,
-        "score": 0.784314,
-        "survived": 11,
+        "killed": 41,
+        "score": 0.803922,
+        "survived": 10,
         "total": 51
       },
       "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1_safe_to_adopt": {
-        "killed": 3,
-        "score": 0.375,
-        "survived": 5,
-        "total": 8
+        "killed": 9,
+        "score": 0.9,
+        "survived": 1,
+        "total": 10
       },
       "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1async_step_hassio": {
-        "killed": 76,
-        "score": 0.962025,
-        "survived": 3,
-        "total": 79
+        "killed": 94,
+        "score": 1.0,
+        "survived": 0,
+        "total": 94
       },
       "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1async_step_hassio_confirm": {
-        "killed": 62,
-        "score": 0.925373,
-        "survived": 5,
-        "total": 67
+        "killed": 73,
+        "score": 0.948052,
+        "survived": 4,
+        "total": 77
       },
       "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1async_step_hassio_replace": {
-        "killed": 72,
-        "score": 0.972973,
-        "survived": 2,
-        "total": 74
+        "killed": 76,
+        "score": 1.0,
+        "survived": 0,
+        "total": 76
       },
       "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1async_step_reconfigure": {
-        "killed": 89,
-        "score": 0.936842,
-        "survived": 6,
-        "total": 95
+        "killed": 91,
+        "score": 0.978495,
+        "survived": 2,
+        "total": 93
       },
       "custom_components.rtl_433.config_flow.x\u01c1Rtl433ConfigFlow\u01c1async_step_user": {
         "killed": 52,
@@ -334,6 +412,18 @@
         "survived": 0,
         "total": 5
       },
+      "custom_components.rtl_433.const.x_is_link_field": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
+      },
+      "custom_components.rtl_433.const.x_is_reserved_device_key": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
+      },
       "custom_components.rtl_433.const.x_signal_device_update": {
         "killed": 4,
         "score": 1.0,
@@ -347,12 +437,18 @@
         "total": 1
       },
       "custom_components.rtl_433.const.x_signal_pending_update": {
-        "killed": 0,
-        "score": 0.0,
-        "survived": 1,
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
         "total": 1
       },
       "custom_components.rtl_433.const.x_signal_receiver_availability": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
+      },
+      "custom_components.rtl_433.const.x_signal_receiver_noise": {
         "killed": 1,
         "score": 1.0,
         "survived": 0,
@@ -528,23 +624,35 @@
       }
     },
     "custom_components/rtl_433/coordinator/base.py": {
-      "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1__init__": {
-        "killed": 90,
+      "custom_components.rtl_433.coordinator.base.x\u01c1ReceiverSession\u01c1forget_all_but": {
+        "killed": 1,
         "score": 1.0,
         "survived": 0,
-        "total": 90
+        "total": 1
+      },
+      "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1__init__": {
+        "killed": 113,
+        "score": 1.0,
+        "survived": 0,
+        "total": 113
+      },
+      "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_apply_managed_settings": {
+        "killed": 9,
+        "score": 1.0,
+        "survived": 0,
+        "total": 9
       },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_dispatch": {
-        "killed": 26,
+        "killed": 28,
         "score": 1.0,
         "survived": 0,
-        "total": 26
+        "total": 28
       },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_emit_receiver_update": {
-        "killed": 22,
+        "killed": 40,
         "score": 1.0,
         "survived": 0,
-        "total": 22
+        "total": 40
       },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_maybe_refresh_receiver_identity": {
         "killed": 14,
@@ -552,11 +660,29 @@
         "survived": 0,
         "total": 14
       },
+      "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_note_noise_reading": {
+        "killed": 14,
+        "score": 1.0,
+        "survived": 0,
+        "total": 14
+      },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_on_connect": {
+        "killed": 9,
+        "score": 1.0,
+        "survived": 0,
+        "total": 9
+      },
+      "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_publish_noise": {
         "killed": 11,
         "score": 1.0,
         "survived": 0,
         "total": 11
+      },
+      "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_reset_noise": {
+        "killed": 4,
+        "score": 1.0,
+        "survived": 0,
+        "total": 4
       },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1_send_cmd": {
         "killed": 6,
@@ -565,28 +691,52 @@
         "total": 6
       },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1async_start": {
-        "killed": 17,
+        "killed": 26,
         "score": 1.0,
         "survived": 0,
-        "total": 17
+        "total": 26
       },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1async_stop": {
-        "killed": 18,
+        "killed": 20,
         "score": 1.0,
         "survived": 0,
-        "total": 18
+        "total": 20
       },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1forget_device": {
-        "killed": 23,
+        "killed": 26,
         "score": 1.0,
         "survived": 0,
-        "total": 23
+        "total": 26
       },
       "custom_components.rtl_433.coordinator.base.x\u01c1Rtl433Coordinator\u01c1validate_connection": {
         "killed": 13,
         "score": 1.0,
         "survived": 0,
         "total": 13
+      },
+      "custom_components.rtl_433.coordinator.base.x\u01c1_TimeWeightedMean\u01c1__init__": {
+        "killed": 5,
+        "score": 1.0,
+        "survived": 0,
+        "total": 5
+      },
+      "custom_components.rtl_433.coordinator.base.x\u01c1_TimeWeightedMean\u01c1_close": {
+        "killed": 9,
+        "score": 1.0,
+        "survived": 0,
+        "total": 9
+      },
+      "custom_components.rtl_433.coordinator.base.x\u01c1_TimeWeightedMean\u01c1set": {
+        "killed": 2,
+        "score": 1.0,
+        "survived": 0,
+        "total": 2
+      },
+      "custom_components.rtl_433.coordinator.base.x\u01c1_TimeWeightedMean\u01c1take": {
+        "killed": 19,
+        "score": 1.0,
+        "survived": 0,
+        "total": 19
       }
     },
     "custom_components/rtl_433/device_replace.py": {
@@ -649,10 +799,10 @@
         "total": 10
       },
       "custom_components.rtl_433.diagnostics.x_async_get_config_entry_diagnostics": {
-        "killed": 116,
+        "killed": 136,
         "score": 1.0,
         "survived": 0,
-        "total": 116
+        "total": 136
       }
     },
     "custom_components/rtl_433/entity.py": {
@@ -669,10 +819,10 @@
         "total": 2
       },
       "custom_components.rtl_433.entity.x_async_setup_receiver_controls": {
-        "killed": 12,
+        "killed": 15,
         "score": 1.0,
         "survived": 0,
-        "total": 12
+        "total": 15
       },
       "custom_components.rtl_433.entity.x_async_setup_receiver_platform": {
         "killed": 134,
@@ -687,28 +837,106 @@
         "total": 42
       },
       "custom_components.rtl_433.entity.x_async_upsert_event_types": {
-        "killed": 31,
-        "score": 0.794872,
-        "survived": 8,
+        "killed": 35,
+        "score": 0.897436,
+        "survived": 4,
         "total": 39
       },
+      "custom_components.rtl_433.entity.x_field_unique_id": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
+      },
       "custom_components.rtl_433.entity.x_resolve_event_type": {
+        "killed": 10,
+        "score": 1.0,
+        "survived": 0,
+        "total": 10
+      },
+      "custom_components.rtl_433.entity.x_restored_event_time": {
+        "killed": 4,
+        "score": 1.0,
+        "survived": 0,
+        "total": 4
+      },
+      "custom_components.rtl_433.entity.x_stored_event_time": {
+        "killed": 3,
+        "score": 1.0,
+        "survived": 0,
+        "total": 3
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1__init__": {
+        "killed": 53,
+        "score": 0.963636,
+        "survived": 2,
+        "total": 55
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_accepts_replay": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_adopt_frame": {
+        "killed": 2,
+        "score": 1.0,
+        "survived": 0,
+        "total": 2
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_adopt_replay": {
+        "killed": 13,
+        "score": 1.0,
+        "survived": 0,
+        "total": 13
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_cancel_replay_write": {
+        "killed": 2,
+        "score": 1.0,
+        "survived": 0,
+        "total": 2
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_mark_heard": {
+        "killed": 7,
+        "score": 1.0,
+        "survived": 0,
+        "total": 7
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_replay_is_newer": {
+        "killed": 8,
+        "score": 0.888889,
+        "survived": 1,
+        "total": 9
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_requires_session_frame": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_schedule_replay_write": {
         "killed": 8,
         "score": 1.0,
         "survived": 0,
         "total": 8
       },
-      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1__init__": {
-        "killed": 39,
-        "score": 0.906977,
-        "survived": 4,
-        "total": 43
-      },
-      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1async_added_to_hass": {
-        "killed": 23,
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_seed_from_coordinator": {
+        "killed": 8,
         "score": 1.0,
         "survived": 0,
-        "total": 23
+        "total": 8
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1_within_silence_timeout": {
+        "killed": 9,
+        "score": 1.0,
+        "survived": 0,
+        "total": 9
+      },
+      "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1async_added_to_hass": {
+        "killed": 44,
+        "score": 1.0,
+        "survived": 0,
+        "total": 44
       },
       "custom_components.rtl_433.entity.x\u01c1Rtl433Entity\u01c1async_will_remove_from_hass": {
         "killed": 4,
@@ -862,6 +1090,12 @@
         "survived": 0,
         "total": 19
       },
+      "custom_components.rtl_433.migration.x__copy_sdr_store": {
+        "killed": 28,
+        "score": 0.903226,
+        "survived": 3,
+        "total": 31
+      },
       "custom_components.rtl_433.migration.x__disable_existing_last_seen_sensors": {
         "killed": 17,
         "score": 1.0,
@@ -869,10 +1103,16 @@
         "total": 17
       },
       "custom_components.rtl_433.migration.x__enable_last_seen_for_event_driven_devices": {
-        "killed": 43,
-        "score": 0.877551,
-        "survived": 6,
-        "total": 49
+        "killed": 47,
+        "score": 0.903846,
+        "survived": 5,
+        "total": 52
+      },
+      "custom_components.rtl_433.migration.x__link_claims": {
+        "killed": 31,
+        "score": 0.911765,
+        "survived": 3,
+        "total": 34
       },
       "custom_components.rtl_433.migration.x__migrate_doorbell_event_types": {
         "killed": 39,
@@ -880,11 +1120,29 @@
         "survived": 1,
         "total": 40
       },
+      "custom_components.rtl_433.migration.x__migrate_entry_to_location": {
+        "killed": 20,
+        "score": 1.0,
+        "survived": 0,
+        "total": 20
+      },
+      "custom_components.rtl_433.migration.x__migrate_link_field_unique_ids": {
+        "killed": 53,
+        "score": 1.0,
+        "survived": 0,
+        "total": 53
+      },
       "custom_components.rtl_433.migration.x__migrate_motion_event_to_binary_sensor": {
         "killed": 47,
         "score": 0.810345,
         "survived": 11,
         "total": 58
+      },
+      "custom_components.rtl_433.migration.x__migrate_receiver_control_unique_ids": {
+        "killed": 39,
+        "score": 1.0,
+        "survived": 0,
+        "total": 39
       },
       "custom_components.rtl_433.migration.x__migrate_receiver_entry": {
         "killed": 47,
@@ -892,23 +1150,47 @@
         "survived": 1,
         "total": 48
       },
+      "custom_components.rtl_433.migration.x__move_v2_device_to_receiver": {
+        "killed": 28,
+        "score": 0.933333,
+        "survived": 2,
+        "total": 30
+      },
       "custom_components.rtl_433.migration.x__read_legacy_overrides": {
         "killed": 14,
         "score": 0.636364,
         "survived": 8,
         "total": 22
       },
+      "custom_components.rtl_433.migration.x__recover_unsaved_rekey": {
+        "killed": 25,
+        "score": 0.961538,
+        "survived": 1,
+        "total": 26
+      },
       "custom_components.rtl_433.migration.x__rehome_device_objects": {
-        "killed": 22,
+        "killed": 23,
         "score": 1.0,
         "survived": 0,
-        "total": 22
+        "total": 23
+      },
+      "custom_components.rtl_433.migration.x__rekey_entity": {
+        "killed": 38,
+        "score": 0.974359,
+        "survived": 1,
+        "total": 39
       },
       "custom_components.rtl_433.migration.x_async_migrate_entry": {
-        "killed": 171,
-        "score": 0.904762,
-        "survived": 18,
-        "total": 189
+        "killed": 221,
+        "score": 0.909465,
+        "survived": 22,
+        "total": 243
+      },
+      "custom_components.rtl_433.migration.x_migrated_receiver_id": {
+        "killed": 4,
+        "score": 1.0,
+        "survived": 0,
+        "total": 4
       }
     },
     "custom_components/rtl_433/number.py": {
@@ -1049,10 +1331,10 @@
         "total": 4
       },
       "custom_components.rtl_433.receiver_settings.x__receiver_availability_timeout": {
-        "killed": 3,
+        "killed": 5,
         "score": 1.0,
         "survived": 0,
-        "total": 3
+        "total": 5
       },
       "custom_components.rtl_433.receiver_settings.x__receiver_connection": {
         "killed": 4,
@@ -1077,6 +1359,18 @@
         "score": 0.75,
         "survived": 2,
         "total": 8
+      },
+      "custom_components.rtl_433.receiver_settings.x_receiver_subentries": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
+      },
+      "custom_components.rtl_433.receiver_settings.x_receiver_subentry": {
+        "killed": 2,
+        "score": 1.0,
+        "survived": 0,
+        "total": 2
       }
     },
     "custom_components/rtl_433/repairs.py": {
@@ -1123,10 +1417,10 @@
         "total": 4
       },
       "custom_components.rtl_433.repairs.x_async_create_fix_flow": {
-        "killed": 9,
+        "killed": 32,
         "score": 1.0,
         "survived": 0,
-        "total": 9
+        "total": 32
       },
       "custom_components.rtl_433.repairs.x\u01c1EventTimeRepairFlow\u01c1__init__": {
         "killed": 1,
@@ -1147,10 +1441,10 @@
         "total": 1
       },
       "custom_components.rtl_433.repairs.x\u01c1ReceiverRadioReplaceRepairFlow\u01c1async_step_confirm": {
-        "killed": 131,
+        "killed": 133,
         "score": 1.0,
         "survived": 0,
-        "total": 131
+        "total": 133
       },
       "custom_components.rtl_433.repairs.x\u01c1SampleRateRepairFlow\u01c1__init__": {
         "killed": 1,
@@ -1213,16 +1507,16 @@
         "total": 8
       },
       "custom_components.rtl_433.sensor.x__frames": {
-        "killed": 5,
+        "killed": 7,
         "score": 1.0,
         "survived": 0,
-        "total": 5
+        "total": 7
       },
       "custom_components.rtl_433.sensor.x__gain": {
-        "killed": 9,
+        "killed": 11,
         "score": 1.0,
         "survived": 0,
-        "total": 9
+        "total": 11
       },
       "custom_components.rtl_433.sensor.x__meta": {
         "killed": 1,
@@ -1237,16 +1531,16 @@
         "total": 3
       },
       "custom_components.rtl_433.sensor.x_async_setup_entry": {
-        "killed": 23,
+        "killed": 26,
         "score": 1.0,
         "survived": 0,
-        "total": 23
+        "total": 26
       },
       "custom_components.rtl_433.sensor.x\u01c1Rtl433LastSeenSensor\u01c1__init__": {
-        "killed": 13,
-        "score": 0.764706,
-        "survived": 4,
-        "total": 17
+        "killed": 20,
+        "score": 1.0,
+        "survived": 0,
+        "total": 20
       },
       "custom_components.rtl_433.sensor.x\u01c1Rtl433LastSeenSensor\u01c1_async_restore_state": {
         "killed": 13,
@@ -1259,6 +1553,12 @@
         "score": 0.9,
         "survived": 1,
         "total": 10
+      },
+      "custom_components.rtl_433.sensor.x\u01c1Rtl433ReceiverSensor\u01c1async_added_to_hass": {
+        "killed": 8,
+        "score": 1.0,
+        "survived": 0,
+        "total": 8
       },
       "custom_components.rtl_433.sensor.x\u01c1Rtl433Sensor\u01c1__init__": {
         "killed": 27,
@@ -1273,16 +1573,22 @@
         "total": 5
       },
       "custom_components.rtl_433.sensor.x\u01c1Rtl433Sensor\u01c1_async_restore_state": {
-        "killed": 29,
-        "score": 0.966667,
+        "killed": 31,
+        "score": 0.96875,
         "survived": 1,
-        "total": 30
+        "total": 32
       },
       "custom_components.rtl_433.sensor.x\u01c1Rtl433Sensor\u01c1_drop_stale_temperature_unit_override": {
         "killed": 21,
         "score": 1.0,
         "survived": 0,
         "total": 21
+      },
+      "custom_components.rtl_433.sensor.x\u01c1Rtl433Sensor\u01c1_requires_session_frame": {
+        "killed": 1,
+        "score": 1.0,
+        "survived": 0,
+        "total": 1
       },
       "custom_components.rtl_433.sensor.x\u01c1Rtl433Sensor\u01c1_to_native_unit": {
         "killed": 18,

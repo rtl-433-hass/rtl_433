@@ -47,6 +47,7 @@ from homeassistant.components import panel_custom
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntry
 from homeassistant.helpers.dispatcher import async_dispatcher_send
@@ -68,6 +69,7 @@ from .const import (
     MANUFACTURER,
     PLATFORMS,
     is_reserved_device_key,
+    receiver_identity,
     signal_new_device,
 )
 from .coordinator import ReceiverSession, Rtl433Coordinator
@@ -75,6 +77,8 @@ from .library import _async_load_library, _merge_entry_library
 from .migration import (
     _cleanup_phantom_unknown_device,
     _migrate_motion_event_to_binary_sensor,
+    _move_v2_device_to_receiver,
+    _recover_unsaved_rekey,
     async_migrate_entry,
 )
 from .receiver_settings import (
@@ -85,6 +89,7 @@ from .receiver_settings import (
     _receiver_ignored_devices,
     _receiver_manage_settings,
     _receiver_secure,
+    receiver_subentries,
 )
 from .settings import device_clear_delay
 from .websocket_api import async_preload_entity_metadata, async_register_commands
@@ -185,12 +190,28 @@ async def _async_register_panel(hass: HomeAssistant) -> None:
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up an rtl_433 receiver config entry.
+    """Set up an rtl_433 location config entry and its receiver.
 
-    Loads the library, registers the receiver device, builds and starts the
-    coordinator, wires the reachability watcher and options-update listener, and
-    forwards the entity platforms once on the receiver entry.
+    Loads the library, registers the location and receiver devices, builds and
+    starts the receiver's coordinator, wires the reachability watcher and
+    options-update listener, and forwards the entity platforms once on the entry.
     """
+    receivers = receiver_subentries(entry)
+    if not receivers:
+        # Home Assistant lets the user delete a receiver and offers no way to
+        # refuse. The devices are kept, so adding a server brings them back.
+        raise ConfigEntryError(
+            f"{entry.title} has no rtl_433 server. Its devices are kept: choose "
+            "Reconfigure to connect it to a server again"
+        )
+    if len(receivers) > 1:
+        # Only a later version can have stored more than one.
+        raise ConfigEntryError(
+            f"{entry.title} has {len(receivers)} receivers, and this version of "
+            "the integration needs exactly one"
+        )
+    receiver = receivers[0]
+
     hass.data.setdefault(DOMAIN, {})
     # Command names are global and registration is per Home Assistant run, not
     # per entry -- but this integration is entry-only (no ``async_setup``), so the
@@ -285,16 +306,34 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             hass, signal_new_device(entry.entry_id), device_key, model
         )
 
-    # Register the receiver device so nested devices can link to it by ``via_device_id``.
-    # The manufacturer/model start generic and are refined to the real SDR's
-    # vendor/product/serial once the coordinator connects (``receiver_info_callback``).
     device_registry = dr.async_get(hass)
-    device_registry.async_get_or_create(
+    _recover_unsaved_rekey(entry, er.async_get(hass), entry_registry)
+    _move_v2_device_to_receiver(
+        entry, receiver.subentry_id, device_registry, er.async_get(hass)
+    )
+    # The location device. Nested RF devices link to it with ``via_device_id``, so
+    # it is registered before any platform.
+    location_device = device_registry.async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, entry.entry_id)},
         manufacturer=MANUFACTURER,
         name=entry.title,
+        model="rtl_433 location",
+        entry_type=dr.DeviceEntryType.SERVICE,
+    )
+    # The receiver device, which carries the radio controls and diagnostics. It
+    # belongs to the subentry; the RF devices do not. The manufacturer/model start
+    # generic and are refined to the real SDR's vendor/product/serial once the
+    # coordinator connects (``receiver_info_callback``).
+    identity = receiver_identity(entry.entry_id, receiver.subentry_id)
+    device_registry.async_get_or_create(
+        config_entry_id=entry.entry_id,
+        config_subentry_id=receiver.subentry_id,
+        identifiers={(DOMAIN, identity)},
+        manufacturer=MANUFACTURER,
+        name=receiver.title,
         model="rtl_433 server",
+        via_device_id=location_device.id,
     )
     _cleanup_phantom_unknown_device(hass, entry, device_registry)
     _migrate_motion_event_to_binary_sensor(hass, entry, er.async_get(hass))
@@ -302,13 +341,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator = Rtl433Coordinator(
         hass,
         entry,
-        host=entry.data[CONF_HOST],
-        port=entry.data[CONF_PORT],
-        path=entry.data[CONF_PATH],
-        secure=_receiver_secure(entry),
+        host=receiver.data[CONF_HOST],
+        port=receiver.data[CONF_PORT],
+        path=receiver.data[CONF_PATH],
+        secure=_receiver_secure(receiver),
         manage_settings=_receiver_manage_settings(entry),
         availability_timeout=_receiver_availability_timeout(entry),
-        initial_center_frequency=entry.data.get(CONF_INITIAL_FREQUENCY),
+        initial_center_frequency=receiver.data.get(CONF_INITIAL_FREQUENCY),
         skip_keys=entry_skip_keys,
         event_driven_keys_for_model=event_driven_keys_for_model,
         # The persisted devices map is the restart-safe record of what the user
@@ -342,7 +381,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not updates:
             return
         device = device_registry.async_get_device_by_identifier(
-            (DOMAIN, entry.entry_id), entry.entry_id
+            (DOMAIN, identity), entry.entry_id
         )
         if device is not None:
             device_registry.async_update_device(device.id, **updates)
@@ -365,9 +404,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.user_mappings_snapshot = entry.data.get(CONF_USER_MAPPINGS) or {}
     # Snapshot the connection target + stable identity so the update listener can
     # reload the receiver when a reconfigure / discovery / rebind re-points the entry:
-    # those flows write the new target into entry.data and leave the reload to
+    # those flows write the new target into the subentry and leave the reload to
     # this listener (see ``_async_update_listener``).
-    coordinator.connection_snapshot = _receiver_connection(entry)
+    coordinator.connection_snapshot = _receiver_connection(receiver)
 
     hass.data[DOMAIN][entry.entry_id] = coordinator
     await coordinator.async_start()
@@ -442,10 +481,15 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
     # a reload, so it must not sit behind an early return below.
     coordinator.ignored = set(_receiver_ignored_devices(entry))
 
-    if _receiver_connection(entry) != coordinator.connection_snapshot:
+    receivers = receiver_subentries(entry)
+    if (
+        not receivers
+        or _receiver_connection(receivers[0]) != coordinator.connection_snapshot
+    ):
         # A reconfigure / re-advertised discovery / rebind re-pointed the receiver at a
         # new server (or a new stable radio id); the socket is built at setup, so
-        # reload to reconnect against the new target.
+        # reload to reconnect against the new target. A deleted receiver reloads
+        # too, which closes its socket and tells the user what to do.
         await hass.config_entries.async_reload(entry.entry_id)
         return
 

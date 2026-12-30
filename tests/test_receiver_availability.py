@@ -45,8 +45,9 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.restore_state import RestoredExtraData
 from homeassistant.util import dt as dt_util
-from tests.conftest import mark_receiver_connected
 from tests.test_lifecycle import _coordinator, _feed, _setup_receiver
+
+from .conftest import link_unique_id, mark_receiver_connected, receiver_scope
 
 DISPATCH = "custom_components.rtl_433.coordinator._watchdog.async_dispatcher_send"
 _LOGGER_NAME = "custom_components.rtl_433"
@@ -543,13 +544,13 @@ async def test_offline_receiver_takes_the_receiver_diagnostic_sensors_unavailabl
 
     ent_reg = er.async_get(hass)
     freq_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:center_frequency"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:center_frequency"
     )
     ook_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:ook_frames"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:ook_frames"
     )
     conn_eid = ent_reg.async_get_entity_id(
-        "binary_sensor", DOMAIN, f"{receiver.entry_id}:hub:connectivity"
+        "binary_sensor", DOMAIN, f"{receiver_scope(receiver)}:connectivity"
     )
     assert freq_eid is not None
     assert ook_eid is not None
@@ -592,7 +593,7 @@ async def test_receiver_entity_repaints_on_the_availability_signal(
     receiver = await _setup_receiver(hass, receiver_entry_builder)
     ent_reg = er.async_get(hass)
     freq_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:center_frequency"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:center_frequency"
     )
     entity = hass.data["entity_components"]["sensor"].get_entity(freq_eid)
     assert entity is not None
@@ -626,7 +627,7 @@ async def test_missing_receiver_key_reads_unknown_not_unavailable(
 
     ent_reg = er.async_get(hass)
     freq_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:center_frequency"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:center_frequency"
     )
     assert hass.states.get(freq_eid).state == "unknown"
 
@@ -638,7 +639,7 @@ async def test_receiver_entity_removal_unsubscribes_from_both_signals(
     receiver = await _setup_receiver(hass, receiver_entry_builder)
     ent_reg = er.async_get(hass)
     freq_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:hub:center_frequency"
+        "sensor", DOMAIN, f"{receiver_scope(receiver)}:center_frequency"
     )
     entity = hass.data["entity_components"]["sensor"].get_entity(freq_eid)
     assert entity._unsub_receiver is not None
@@ -676,7 +677,7 @@ async def test_offline_receiver_takes_the_last_seen_sensor_unavailable(
     )
     ent_reg = er.async_get(hass)
     last_seen_eid = ent_reg.async_get_entity_id(
-        "sensor", DOMAIN, f"{receiver.entry_id}:{device_key}:last_seen"
+        "sensor", DOMAIN, link_unique_id(receiver, device_key, "last_seen")
     )
     assert last_seen_eid is not None
     await _enable_entity(hass, receiver, last_seen_eid)

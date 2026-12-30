@@ -45,6 +45,8 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity import EntityCategory
 from homeassistant.util import dt as dt_util
 
+from .conftest import receiver_scope
+
 # ---------------------------------------------------------------------------
 # Fixtures / helpers
 # ---------------------------------------------------------------------------
@@ -1516,7 +1518,7 @@ async def test_receiver_entity_subscribes_to_receiver_update(
 
     # Find the connectivity binary_sensor (a Rtl433ReceiverEntity subclass)
     connectivity_eid = ent_reg.async_get_entity_id(
-        "binary_sensor", DOMAIN, f"{receiver.entry_id}:hub:connectivity"
+        "binary_sensor", DOMAIN, f"{receiver_scope(receiver)}:connectivity"
     )
     assert connectivity_eid is not None
 
@@ -1544,7 +1546,7 @@ async def test_receiver_entity_reload_rewires_subscription(
     _coordinator(hass, receiver)
     ent_reg = er.async_get(hass)
     connectivity_eid = ent_reg.async_get_entity_id(
-        "binary_sensor", DOMAIN, f"{receiver.entry_id}:hub:connectivity"
+        "binary_sensor", DOMAIN, f"{receiver_scope(receiver)}:connectivity"
     )
     assert connectivity_eid is not None
 
@@ -1570,12 +1572,12 @@ async def test_receiver_entity_device_info_identifiers(hass, receiver_entry_buil
     ent_reg = er.async_get(hass)
 
     receiver_device = dev_reg.async_get_device_by_identifier(
-        (DOMAIN, receiver.entry_id), receiver.entry_id
+        (DOMAIN, receiver_scope(receiver)), receiver.entry_id
     )
     assert receiver_device is not None
 
     connectivity_eid = ent_reg.async_get_entity_id(
-        "binary_sensor", DOMAIN, f"{receiver.entry_id}:hub:connectivity"
+        "binary_sensor", DOMAIN, f"{receiver_scope(receiver)}:connectivity"
     )
     assert connectivity_eid is not None
     conn_entry = ent_reg.async_get(connectivity_eid)
@@ -1588,12 +1590,12 @@ async def test_receiver_entity_device_info_identifiers(hass, receiver_entry_buil
 
 
 async def test_receiver_control_unique_id_format(hass, receiver_entry_builder):
-    """Receiver control unique_id is '{receiver_entry_id}:hub:{object_suffix}'."""
+    """Receiver control unique_id is '{receiver_identity}:{object_suffix}'."""
     receiver = await _setup_receiver(hass, receiver_entry_builder)
     ent_reg = er.async_get(hass)
 
-    # The connectivity binary_sensor unique_id follows the receiver:hub:suffix pattern
-    uid = f"{receiver.entry_id}:hub:connectivity"
+    # The connectivity binary_sensor unique_id follows the same pattern
+    uid = f"{receiver_scope(receiver)}:connectivity"
     eid = ent_reg.async_get_entity_id("binary_sensor", DOMAIN, uid)
     assert eid is not None
 
@@ -1605,7 +1607,7 @@ async def test_receiver_control_entity_category_config(hass, receiver_entry_buil
 
     # The gain number control is a Rtl433ReceiverControl subclass
     gain_eid = ent_reg.async_get_entity_id(
-        "number", DOMAIN, f"{receiver.entry_id}:hub:gain"
+        "number", DOMAIN, f"{receiver_scope(receiver)}:gain"
     )
     if gain_eid is not None:
         entry = ent_reg.async_get(gain_eid)

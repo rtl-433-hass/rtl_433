@@ -273,6 +273,12 @@ escalate_paths = [
 # (``async_migrate_entry``) against seeded registries; the ``_roundtrip`` suffix
 # does not auto-resolve to a module.
 "tests/test_migration_roundtrip.py" = ["migration.py"]
+# A location and its receiver through setup, deletion and Reconfigure.
+"tests/test_receiver_subentry.py" = [
+    "__init__.py",
+    "config_flow.py",
+    "receiver_settings.py",
+]
 "tests/test_mut_repairs_floor.py" = ["repairs.py"]
 # The connection-backed availability gate: the coordinator half (the outage
 # clock, the gate itself, the repaint dispatch) plus every entity type that reads

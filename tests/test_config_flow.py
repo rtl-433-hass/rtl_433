@@ -60,6 +60,8 @@ from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 from homeassistant.util import dt as dt_util
 
+from .conftest import build_receiver_subentry, receiver_subentry
+
 VALIDATE = "custom_components.rtl_433.config_flow.Rtl433Coordinator.validate_connection"
 
 
@@ -107,10 +109,11 @@ async def test_user_step_success_creates_receiver(hass):
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     assert result["title"] == "rtl_433 (rtl433.local)"
-    assert result["data"][CONF_HOST] == "rtl433.local"
-    assert result["data"][CONF_PORT] == 8433
-    # No per-device entry_type discriminator in the single-receiver model.
-    assert "entry_type" not in result["data"]
+    # The server is the location's one receiver; the entry itself is empty.
+    assert result["data"] == {}
+    receiver = receiver_subentry(result["result"])
+    assert receiver.data[CONF_HOST] == "rtl433.local"
+    assert receiver.data[CONF_PORT] == 8433
 
 
 async def test_user_step_cannot_connect_shows_error(hass):
@@ -1302,13 +1305,10 @@ async def test_reconfigure_updates_data_and_preserves_devices(
         port=8433,
         path="/ws",
         devices=seeded_devices,
+        # Not on the reconfigure form, so it (and the devices map) must survive.
+        data={CONF_MANAGE_SETTINGS: True},
     )
     entry.add_to_hass(hass)
-    # manage_settings is owned by the options flow; stamp it on so we can assert
-    # the reconfigure data_updates merge leaves it (and the devices map) intact.
-    hass.config_entries.async_update_entry(
-        entry, data={**entry.data, CONF_MANAGE_SETTINGS: True}
-    )
 
     original_entry_id = entry.entry_id
     devices_snapshot = deepcopy(entry.data[CONF_DEVICES])
@@ -1338,18 +1338,18 @@ async def test_reconfigure_updates_data_and_preserves_devices(
     assert result["reason"] == "reconfigure_successful"
 
     # Connection params updated in place.
-    assert entry.data[CONF_HOST] == "new.local"
-    assert entry.data[CONF_PORT] == 9000
-    assert entry.data[CONF_PATH] == "/socket"
-    assert entry.data["secure"] is True
+    assert receiver_subentry(entry).data[CONF_HOST] == "new.local"
+    assert receiver_subentry(entry).data[CONF_PORT] == 9000
+    assert receiver_subentry(entry).data[CONF_PATH] == "/socket"
+    assert receiver_subentry(entry).data["secure"] is True
 
     # Same entry, preserved nested state and manage_settings (data_updates merge).
     assert entry.entry_id == original_entry_id
     assert entry.data[CONF_DEVICES] == devices_snapshot
-    assert entry.data[CONF_MANAGE_SETTINGS] is True
+    assert receiver_subentry(entry).data[CONF_MANAGE_SETTINGS] is True
 
     # unique_id reconciled to the new host:port, and the title follows the host.
-    assert entry.unique_id == "hub:new.local:9000"
+    assert receiver_subentry(entry).unique_id == "hub:new.local:9000"
     assert entry.title == "rtl_433 (new.local)"
 
 
@@ -1362,7 +1362,7 @@ async def test_reconfigure_cannot_connect_keeps_form_and_data(
     entry = receiver_entry_builder(host="old.local", port=8433, path="/ws")
     entry.add_to_hass(hass)
     data_snapshot = deepcopy(dict(entry.data))
-    unique_id_snapshot = entry.unique_id
+    unique_id_snapshot = receiver_subentry(entry).unique_id
 
     result = await entry.start_reconfigure_flow(hass)
     assert result["type"] is FlowResultType.FORM
@@ -1385,7 +1385,7 @@ async def test_reconfigure_cannot_connect_keeps_form_and_data(
 
     # Nothing persisted.
     assert dict(entry.data) == data_snapshot
-    assert entry.unique_id == unique_id_snapshot
+    assert receiver_subentry(entry).unique_id == unique_id_snapshot
 
 
 async def test_reconfigure_collision_aborts_and_mutates_neither(
@@ -1398,9 +1398,9 @@ async def test_reconfigure_collision_aborts_and_mutates_neither(
     entry_b.add_to_hass(hass)
 
     a_data_snapshot = deepcopy(dict(entry_a.data))
-    a_unique_id_snapshot = entry_a.unique_id
+    a_unique_id_snapshot = receiver_subentry(entry_a).unique_id
     b_data_snapshot = deepcopy(dict(entry_b.data))
-    b_unique_id_snapshot = entry_b.unique_id
+    b_unique_id_snapshot = receiver_subentry(entry_b).unique_id
 
     result = await entry_a.start_reconfigure_flow(hass)
     assert result["step_id"] == "reconfigure"
@@ -1422,9 +1422,9 @@ async def test_reconfigure_collision_aborts_and_mutates_neither(
 
     # Neither entry's data changed.
     assert dict(entry_a.data) == a_data_snapshot
-    assert entry_a.unique_id == a_unique_id_snapshot
+    assert receiver_subentry(entry_a).unique_id == a_unique_id_snapshot
     assert dict(entry_b.data) == b_data_snapshot
-    assert entry_b.unique_id == b_unique_id_snapshot
+    assert receiver_subentry(entry_b).unique_id == b_unique_id_snapshot
 
 
 async def test_reconfigure_reloads_entry_exactly_once(
@@ -1465,8 +1465,8 @@ async def test_reconfigure_reloads_entry_exactly_once(
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     reload_spy.assert_called_once_with(entry.entry_id)
-    assert entry.data[CONF_HOST] == "new.local"
-    assert entry.data[CONF_PORT] == 9000
+    assert receiver_subentry(entry).data[CONF_HOST] == "new.local"
+    assert receiver_subentry(entry).data[CONF_PORT] == 9000
     assert "should use it for scheduling a reload" not in caplog.text
 
 
@@ -1580,21 +1580,21 @@ def _radio_entry(host="core-rtl433", port=8433, uid="serial:0123", devices=None)
     rebind-preservation scenarios can assert the nested-device map survives (or
     that an empty-devices entry counts as an orphan).
     """
-    data = {
+    receiver = {
         CONF_HOST: host,
         CONF_PORT: port,
         CONF_PATH: "/ws",
         "secure": False,
         CONF_MANAGE_SETTINGS: False,
     }
-    if devices is not None:
-        data[CONF_DEVICES] = devices
     return MockConfigEntry(
         domain=DOMAIN,
         title=f"rtl_433 ({host})",
-        unique_id=uid,
-        data=data,
-        version=2,
+        data={} if devices is None else {CONF_DEVICES: devices},
+        version=3,
+        subentries_data=[
+            build_receiver_subentry(receiver, unique_id=uid, title=f"rtl_433 ({host})")
+        ],
     )
 
 
@@ -1629,13 +1629,17 @@ async def test_hassio_discovery_happy_path_creates_entry(hass):
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     entry = result["result"]
-    assert entry.unique_id == "serial:0123"
+    assert receiver_subentry(entry).unique_id == "serial:0123"
     assert entry.title == "rtl_433 (core-rtl433:8433)"
     # Exact data shape: connection params + the default toggles. Submitting the
     # empty confirm form applies the schema defaults (manage-settings default +
     # the pre-filled 433.92 MHz initial frequency, which is persisted because
     # manage-settings is on).
-    assert entry.data == {
+    assert entry.unique_id is None
+    assert entry.data == {}
+    receiver = receiver_subentry(entry)
+    assert receiver.title == entry.title
+    assert receiver.data == {
         CONF_HOST: "core-rtl433",
         CONF_PORT: 8433,
         CONF_PATH: "/ws",
@@ -1675,9 +1679,9 @@ async def test_hassio_discovery_non_default_fields_propagate(hass):
 
     validate.assert_called_once_with(hass, "core-rtl433", 8500, "/socket", secure=True)
     entry = result["result"]
-    assert entry.unique_id == "usbpath:1-1.4"
-    assert entry.data[CONF_PATH] == "/socket"
-    assert entry.data["secure"] is True
+    assert receiver_subentry(entry).unique_id == "usbpath:1-1.4"
+    assert receiver_subentry(entry).data[CONF_PATH] == "/socket"
+    assert receiver_subentry(entry).data["secure"] is True
 
 
 async def test_hassio_discovery_missing_optional_fields_use_defaults(hass):
@@ -1703,8 +1707,8 @@ async def test_hassio_discovery_missing_optional_fields_use_defaults(hass):
         await hass.async_block_till_done()
 
     entry = result["result"]
-    assert entry.data[CONF_PATH] == "/ws"
-    assert entry.data["secure"] is False
+    assert receiver_subentry(entry).data[CONF_PATH] == "/ws"
+    assert receiver_subentry(entry).data["secure"] is False
 
 
 async def test_hassio_discovery_missing_unique_id_aborts(hass):
@@ -1728,7 +1732,7 @@ async def test_hassio_discovery_adopts_manual_entry(hass, receiver_entry_builder
         host="core-rtl433", port=8433, path="/ws", availability_timeout=42
     )
     entry.add_to_hass(hass)
-    assert entry.unique_id == "hub:core-rtl433:8433"
+    assert receiver_subentry(entry).unique_id == "hub:core-rtl433:8433"
 
     # Advertise a different path/secure so we can prove the connection data is
     # refreshed (not just the unique_id re-keyed) during adoption.
@@ -1755,10 +1759,10 @@ async def test_hassio_discovery_adopts_manual_entry(hass, receiver_entry_builder
     entries = hass.config_entries.async_entries(DOMAIN)
     assert len(entries) == 1
     adopted = entries[0]
-    assert adopted.unique_id == "serial:0123"
+    assert receiver_subentry(adopted).unique_id == "serial:0123"
     # Connection data refreshed from discovery...
-    assert adopted.data[CONF_PATH] == "/ws2"
-    assert adopted.data["secure"] is True
+    assert receiver_subentry(adopted).data[CONF_PATH] == "/ws2"
+    assert receiver_subentry(adopted).data["secure"] is True
     # ...while pre-existing keys (the manual entry's receiver timeout) survive.
     assert adopted.data[CONF_AVAILABILITY_TIMEOUT] == 42
 
@@ -1787,8 +1791,8 @@ async def test_hassio_readvertisement_reloads_running_receiver(hass, no_socket, 
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "already_configured"
-    assert entry.data[CONF_HOST] == "core-rtl433-2"
-    assert entry.data[CONF_PORT] == 8500
+    assert receiver_subentry(entry).data[CONF_HOST] == "core-rtl433-2"
+    assert receiver_subentry(entry).data[CONF_PORT] == 8500
     reload_spy.assert_called_once_with(entry.entry_id)
     assert "should use it for scheduling a reload" not in caplog.text
 
@@ -1814,7 +1818,7 @@ async def test_hassio_discovery_does_not_rekey_populated_different_radio(hass):
     # The existing radio's identity and devices are untouched.
     entries = hass.config_entries.async_entries(DOMAIN)
     assert len(entries) == 1
-    assert entries[0].unique_id == "serial:AAA"
+    assert receiver_subentry(entries[0]).unique_id == "serial:AAA"
     assert entries[0].data[CONF_DEVICES] == {"Acurite-606TX-1": {}}
 
 
@@ -1829,7 +1833,7 @@ async def test_hassio_discovery_adopt_aborts_on_unique_id_collision(
     """
     placeholder = receiver_entry_builder(host="core-rtl433", port=8433)
     placeholder.add_to_hass(hass)
-    assert placeholder.unique_id == "hub:core-rtl433:8433"
+    assert receiver_subentry(placeholder).unique_id == "hub:core-rtl433:8433"
 
     owner = _radio_entry(
         host="other-host", port=8433, uid="serial:0123", devices={"Acurite-606TX-1": {}}
@@ -1846,7 +1850,7 @@ async def test_hassio_discovery_adopt_aborts_on_unique_id_collision(
 
     # Placeholder NOT re-keyed (would collide); owner untouched; no duplicates.
     entries = hass.config_entries.async_entries(DOMAIN)
-    assert sorted(e.unique_id for e in entries) == [
+    assert sorted(receiver_subentry(e).unique_id for e in entries) == [
         "hub:core-rtl433:8433",
         "serial:0123",
     ]
@@ -1886,9 +1890,12 @@ async def test_hassio_discovery_distinct_port_can_become_new_radio(hass):
         await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert result["result"].unique_id == "serial:NEW"
+    assert receiver_subentry(result["result"]).unique_id == "serial:NEW"
     entries = hass.config_entries.async_entries(DOMAIN)
-    assert {e.unique_id for e in entries} == {"serial:0123", "serial:NEW"}
+    assert {receiver_subentry(e).unique_id for e in entries} == {
+        "serial:0123",
+        "serial:NEW",
+    }
 
 
 async def test_hassio_discovery_updates_changed_port_in_place(hass):
@@ -1919,9 +1926,9 @@ async def test_hassio_discovery_updates_changed_port_in_place(hass):
 
     entries = hass.config_entries.async_entries(DOMAIN)
     assert len(entries) == 1
-    assert entries[0].data[CONF_PORT] == 8434
-    assert entries[0].data[CONF_PATH] == "/ws9"
-    assert entries[0].data["secure"] is True
+    assert receiver_subentry(entries[0]).data[CONF_PORT] == 8434
+    assert receiver_subentry(entries[0]).data[CONF_PATH] == "/ws9"
+    assert receiver_subentry(entries[0]).data["secure"] is True
 
 
 async def test_user_step_dedups_against_discovered_entry(hass):
@@ -1974,11 +1981,11 @@ async def test_reconfigure_preserves_stable_radio_unique_id(hass):
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     # Stable radio id preserved, not rewritten to hub:host:port.
-    assert entry.unique_id == "serial:0123"
-    assert entry.data[CONF_HOST] == "new.local"
-    assert entry.data[CONF_PORT] == 9000
-    assert entry.data[CONF_PATH] == "/socket"
-    assert entry.data["secure"] is True
+    assert receiver_subentry(entry).unique_id == "serial:0123"
+    assert receiver_subentry(entry).data[CONF_HOST] == "new.local"
+    assert receiver_subentry(entry).data[CONF_PORT] == 9000
+    assert receiver_subentry(entry).data[CONF_PATH] == "/socket"
+    assert receiver_subentry(entry).data["secure"] is True
 
 
 async def test_reconfigure_rebinds_to_new_radio_id_preserving_entry(hass):
@@ -2022,11 +2029,11 @@ async def test_reconfigure_rebinds_to_new_radio_id_preserving_entry(hass):
     assert result["reason"] == "reconfigure_successful"
 
     # Rebound to the new stable id, in place (same entry_id), devices preserved.
-    assert entry.unique_id == "radio-new"
+    assert receiver_subentry(entry).unique_id == "radio-new"
     assert entry.entry_id == original_entry_id
     assert entry.data[CONF_DEVICES] == devices_snapshot
-    assert entry.data[CONF_HOST] == "new.local"
-    assert entry.data[CONF_PORT] == 9000
+    assert receiver_subentry(entry).data[CONF_HOST] == "new.local"
+    assert receiver_subentry(entry).data[CONF_PORT] == 9000
     # Exactly one entry remains (no orphan/clone created).
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
@@ -2065,9 +2072,9 @@ async def test_reconfigure_rebind_collision_with_populated_entry_aborts(hass):
     assert result["reason"] == "already_configured"
 
     # Nothing changed: both entries still present with their original ids + data.
-    assert entry.unique_id == "radio-old"
+    assert receiver_subentry(entry).unique_id == "radio-old"
     assert dict(entry.data) == entry_data_snapshot
-    assert other.unique_id == "radio-new"
+    assert receiver_subentry(other).unique_id == "radio-new"
     assert dict(other.data) == other_data_snapshot
     assert len(hass.config_entries.async_entries(DOMAIN)) == 2
 
@@ -2107,7 +2114,7 @@ async def test_reconfigure_rebind_collision_with_empty_orphan_succeeds(hass):
 
     # Orphan removed; the reconfigured entry took over "radio-new" with devices.
     assert hass.config_entries.async_get_entry(orphan_id) is None
-    assert entry.unique_id == "radio-new"
+    assert receiver_subentry(entry).unique_id == "radio-new"
     assert entry.data[CONF_DEVICES] == devices_snapshot
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
@@ -2150,9 +2157,9 @@ async def test_hassio_replace_rebinds_chosen_receiver(hass):
     # The same receiver entry was rebound onto the new radio + connection target.
     rebound = hass.config_entries.async_get_entry(receiver_id)
     assert rebound is not None
-    assert rebound.unique_id == "radio-new"
-    assert rebound.data[CONF_HOST] == "new.local"
-    assert rebound.data[CONF_PORT] == 9000
+    assert receiver_subentry(rebound).unique_id == "radio-new"
+    assert receiver_subentry(rebound).data[CONF_HOST] == "new.local"
+    assert receiver_subentry(rebound).data[CONF_PORT] == 9000
     assert rebound.data[CONF_DEVICES] == devices_snapshot
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
@@ -2163,7 +2170,7 @@ async def test_legacy_receiver_reconfigure_rebinds_via_host_port(
     """A legacy hub: entry still rebinds its unique_id via host:port on reconfigure."""
     entry = receiver_entry_builder(host="old.local", port=8433, path="/ws")
     entry.add_to_hass(hass)
-    assert entry.unique_id == "hub:old.local:8433"
+    assert receiver_subentry(entry).unique_id == "hub:old.local:8433"
 
     result = await entry.start_reconfigure_flow(hass)
     assert result["step_id"] == "reconfigure"
@@ -2187,7 +2194,7 @@ async def test_legacy_receiver_reconfigure_rebinds_via_host_port(
 
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
-    assert entry.unique_id == "hub:new.local:9000"
+    assert receiver_subentry(entry).unique_id == "hub:new.local:9000"
 
 
 async def test_hassio_confirm_cannot_connect_reshows_form(hass):
@@ -2239,7 +2246,7 @@ async def test_user_step_persists_initial_frequency(hass):
     assert result["type"] is FlowResultType.CREATE_ENTRY
     entry = result["result"]
     # The frequency rides the managed path; persisted as a float (MHz).
-    assert entry.data[CONF_INITIAL_FREQUENCY] == 868.3
+    assert receiver_subentry(entry).data[CONF_INITIAL_FREQUENCY] == 868.3
 
 
 async def test_user_step_applies_default_initial_frequency(hass):
@@ -2263,7 +2270,10 @@ async def test_user_step_applies_default_initial_frequency(hass):
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     entry = result["result"]
-    assert entry.data[CONF_INITIAL_FREQUENCY] == DEFAULT_INITIAL_FREQUENCY
+    assert (
+        receiver_subentry(entry).data[CONF_INITIAL_FREQUENCY]
+        == DEFAULT_INITIAL_FREQUENCY
+    )
 
 
 async def test_user_step_drops_initial_frequency_when_unmanaged(hass):
@@ -2288,7 +2298,7 @@ async def test_user_step_drops_initial_frequency_when_unmanaged(hass):
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     entry = result["result"]
-    assert CONF_INITIAL_FREQUENCY not in entry.data
+    assert CONF_INITIAL_FREQUENCY not in receiver_subentry(entry).data
 
 
 async def test_hassio_confirm_persists_toggles_and_frequency(hass):
@@ -2310,8 +2320,8 @@ async def test_hassio_confirm_persists_toggles_and_frequency(hass):
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
     entry = result["result"]
-    assert entry.data[CONF_MANAGE_SETTINGS] is True
-    assert entry.data[CONF_INITIAL_FREQUENCY] == 915.0
+    assert receiver_subentry(entry).data[CONF_MANAGE_SETTINGS] is True
+    assert receiver_subentry(entry).data[CONF_INITIAL_FREQUENCY] == 915.0
 
 
 # --------------------------------------------------------------------------- #
@@ -2372,7 +2382,7 @@ async def test_hassio_replace_rebind_sets_title_to_new_host(hass):
         await hass.async_block_till_done()
 
     rebound = hass.config_entries.async_get_entry(receiver_id)
-    assert rebound.unique_id == "radio-new"
+    assert receiver_subentry(rebound).unique_id == "radio-new"
     assert rebound.title == "rtl_433 (new.local)"
 
 
@@ -2407,10 +2417,10 @@ async def test_reconfigure_connection_only_keeps_id_and_updates_title(hass):
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reconfigure_successful"
     # Stable id untouched (no rebind), connection + title updated, devices kept.
-    assert entry.unique_id == "serial:0123"
+    assert receiver_subentry(entry).unique_id == "serial:0123"
     assert entry.title == "rtl_433 (new.local)"
-    assert entry.data[CONF_HOST] == "new.local"
-    assert entry.data[CONF_PORT] == 9000
+    assert receiver_subentry(entry).data[CONF_HOST] == "new.local"
+    assert receiver_subentry(entry).data[CONF_PORT] == 9000
     assert entry.data[CONF_DEVICES] == devices_snapshot
     assert len(hass.config_entries.async_entries(DOMAIN)) == 1
 
@@ -2438,7 +2448,7 @@ async def test_reconfigure_rebind_strips_whitespace_and_sets_title(hass):
         await hass.async_block_till_done()
 
     assert result["reason"] == "reconfigure_successful"
-    assert entry.unique_id == "radio-new"
+    assert receiver_subentry(entry).unique_id == "radio-new"
     assert entry.title == "rtl_433 (new.local)"
 
 
@@ -2447,15 +2457,18 @@ async def test_reconfigure_empty_unique_id_uses_legacy_receiver_scheme(hass):
     entry = MockConfigEntry(
         domain=DOMAIN,
         title="rtl_433 (old.local)",
-        unique_id=None,
-        data={
-            CONF_HOST: "old.local",
-            CONF_PORT: 8433,
-            CONF_PATH: "/ws",
-            "secure": False,
-            CONF_MANAGE_SETTINGS: False,
-        },
-        version=2,
+        version=3,
+        subentries_data=[
+            build_receiver_subentry(
+                {
+                    CONF_HOST: "old.local",
+                    CONF_PORT: 8433,
+                    CONF_PATH: "/ws",
+                    "secure": False,
+                    CONF_MANAGE_SETTINGS: False,
+                }
+            )
+        ],
     )
     entry.add_to_hass(hass)
 
@@ -2480,4 +2493,4 @@ async def test_reconfigure_empty_unique_id_uses_legacy_receiver_scheme(hass):
         await hass.async_block_till_done()
 
     assert result["reason"] == "reconfigure_successful"
-    assert entry.unique_id == "hub:new.local:9000"
+    assert receiver_subentry(entry).unique_id == "hub:new.local:9000"

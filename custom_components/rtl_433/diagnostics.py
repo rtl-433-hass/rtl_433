@@ -23,6 +23,7 @@ from homeassistant.core import HomeAssistant
 
 from .const import CONF_HOST, CONF_PATH, CONF_PORT, DATA_ENTRY_LIBRARY, DOMAIN
 from .coordinator import Rtl433Coordinator
+from .receiver_settings import receiver_subentries
 
 # Keys redacted from the exported connection params. The host can reveal a
 # private network address / hostname, so it is redacted; port/path are benign.
@@ -79,6 +80,14 @@ async def async_get_config_entry_diagnostics(
             "data": async_redact_data(dict(entry.data), TO_REDACT),
             "options": dict(entry.options),
         },
+        "receivers": [
+            {
+                "subentry_id": receiver.subentry_id,
+                "title": receiver.title,
+                "data": async_redact_data(dict(receiver.data), TO_REDACT),
+            }
+            for receiver in receiver_subentries(entry)
+        ],
     }
 
     if coordinator is None:
