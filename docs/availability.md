@@ -35,7 +35,10 @@ If you want an automation to tolerate short blips, condition it on the receiver'
 device going unavailable.
 
 The **rtl_433 server unreachable** repair notification waits 90 seconds, so a
-routine server restart does not produce a notification.
+routine server restart does not produce a notification. Open it to see when the
+connection was lost, or to have Home Assistant try again right away. You only need
+to change the connection settings if the server has a new address or you replaced
+the radio. The repair clears itself when the connection returns.
 
 For `event` entities (buttons, doorbells, remotes), use the `event.received`
 trigger. It ignores transitions out of `unavailable`, so reconnecting does not

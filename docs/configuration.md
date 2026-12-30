@@ -99,7 +99,12 @@ integration separate two transmissions from the same device inside one second.
 ## Reconfigure vs Configure
 
 Use **Reconfigure** to point an existing receiver at the same server's new address:
-host, port, path, or secure mode. Devices and their history are preserved.
+host, port, path, or secure mode. Devices and their history are preserved, and so
+is the receiver's name if you have renamed it.
+
+To rename a receiver, open its ⋮ menu under **Settings → Devices & Services →
+rtl_433** and choose **Rename**. For example, name each one after its computer and
+band if you have several.
 
 Use **Configure** to open the rtl_433 page. It is where devices are added and
 ignored — see [Adding Devices to Home Assistant](device-discovery.md) — and it
